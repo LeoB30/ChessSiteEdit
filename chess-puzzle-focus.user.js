@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      1.13
-// @description  Adds a button (bottom left) on chess.com puzzle pages that goes fullscreen and hides everything except the board, with a small info panel (coach message + rating). Automatically goes to the next puzzle a set number of seconds after it's solved. Hover the panel for a manual Next button and the delay setting.
+// @version      2.0
+// @description  Focus mode for chess.com puzzles: fullscreen board, info panel, auto-next, tactical overlays (attacks, undefended, pins, checks, forks, hanging pieces, captures, king safety, skewers/discoveries, square control, trapped pieces), square rule, training tools (hide aids, shortcuts, auto-retry, session stats, rating graph, timer, mistake log) and comfort options. Optional features are switched on in the hover menu.
 // @match        https://www.chess.com/*
 // @grant        none
 // @run-at       document-idle
@@ -13,399 +13,265 @@
 (function () {
   'use strict';
 
-  const DELAY_KEY = 'ccFocusAutoNextSeconds';
-  const DEFAULT_DELAY = 2;
+  /* =====================================================================
+   * Storage helpers (everything is kept in chess.com's localStorage under "ccFocus…" keys)
+   * ===================================================================== */
+  const store = {
+    get(k, d = null) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, String(v)); } catch (e) { /* ignore */ } },
+    json(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+    setJson(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
+  };
 
-  function getDelaySeconds() {
-    let v = DEFAULT_DELAY;
-    try {
-      const stored = parseFloat(localStorage.getItem(DELAY_KEY));
-      if (!isNaN(stored) && stored >= 0) v = stored;
-    } catch (e) { /* storage unavailable: use default */ }
-    return v;
-  }
-  function setDelaySeconds(v) {
-    try { localStorage.setItem(DELAY_KEY, String(v)); } catch (e) { /* ignore */ }
+  /* =====================================================================
+   * Optional features (switched on/off in the hover menu)
+   * ===================================================================== */
+  const FEATURES = [
+    { id: 'forks', group: 'Tactical aids', label: 'Forks' },
+    { id: 'hanging', group: 'Tactical aids', label: 'Hanging pieces' },
+    { id: 'captures', group: 'Tactical aids', label: 'Captures' },
+    { id: 'kingZone', group: 'Tactical aids', label: 'King safety zone' },
+    { id: 'skewers', group: 'Tactical aids', label: 'Skewers & discovered attacks' },
+    { id: 'heatmap', group: 'Tactical aids', label: 'Square control heatmap' },
+    { id: 'trapped', group: 'Tactical aids', label: 'Trapped pieces' },
+    { id: 'hideAids', group: 'Training', label: 'Hide aids until stuck' },
+    { id: 'shortcuts', group: 'Training', label: 'Keyboard shortcuts' },
+    { id: 'autoRetry', group: 'Training', label: 'Auto-retry on mistakes' },
+    { id: 'stats', group: 'Training', label: 'Session stats' },
+    { id: 'sparkline', group: 'Training', label: 'Rating graph' },
+    { id: 'timer', group: 'Training', label: 'Timer display' },
+    { id: 'mistakes', group: 'Training', label: 'Mistake log' },
+    { id: 'settingsIO', group: 'Comfort', label: 'Settings export / import' },
+    { id: 'boardSize', group: 'Comfort', label: 'Board size slider' },
+    { id: 'colours', group: 'Comfort', label: 'Custom colours' },
+    { id: 'sounds', group: 'Comfort', label: 'Sound cues' },
+    { id: 'otherModes', group: 'Comfort', label: 'Daily puzzle, analysis & vs computer' },
+  ];
+  const features = store.json('ccFocusFeatures', {});
+  const featureOn = id => !!features[id];
+
+  /* =====================================================================
+   * Pages
+   * Focus mode works on puzzle pages; with "other modes" also on the daily puzzle,
+   * analysis and games against the computer. Never in games against people.
+   * ===================================================================== */
+  const path = () => location.pathname;
+  const isPeopleGame = () => /\/game\/|^\/play\/online|^\/live\b/.test(path());
+  const isPuzzlePage = () => /^\/puzzles(\/|$)/.test(path());
+  const isOtherModePage = () => /^\/(daily|daily-chess-puzzle)\/?$/.test(path()) ||
+                               /^\/analysis(\/|$)/.test(path()) || /^\/play\/computer(\/|$)/.test(path());
+  const focusAllowed = () => !isPeopleGame() && (isPuzzlePage() || (featureOn('otherModes') && isOtherModePage()));
+
+  const getBoard = () => document.querySelector('#board-layout-chessboard wc-chess-board') ||
+                         document.querySelector('wc-chess-board.board');
+  const sidebar = () => document.querySelector('#board-layout-sidebar');
+  const isOn = () => document.documentElement.classList.contains('cc-focus');
+
+  /* =====================================================================
+   * Colours (CSS variables, can be customised)
+   * ===================================================================== */
+  const COLOURS = [
+    { id: 'mine', label: 'Your pieces', def: '#ff9800' },
+    { id: 'theirs', label: 'Their pieces', def: '#42a5f5' },
+    { id: 'pin', label: 'Pins', def: '#ab47bc' },
+    { id: 'check', label: 'Checks / your control', def: '#4caf50' },
+    { id: 'capture', label: 'Captures', def: '#fdd835' },
+    { id: 'fork', label: 'Forks', def: '#26c6da' },
+    { id: 'danger', label: 'Danger / their control', def: '#e53935' },
+    { id: 'skewer', label: 'Skewers & discoveries', def: '#00bfa5' },
+  ];
+  const colourVar = id => getComputedStyle(document.documentElement).getPropertyValue('--cc-' + id).trim() ||
+                          COLOURS.find(c => c.id === id).def;
+  function applyColours() {
+    const custom = store.json('ccFocusColours', {});
+    for (const c of COLOURS) {
+      if (featureOn('colours') && custom[c.id]) document.documentElement.style.setProperty('--cc-' + c.id, custom[c.id]);
+      else document.documentElement.style.removeProperty('--cc-' + c.id);
+    }
   }
 
-  // Only these page sections get hidden; everything inside the board (hints, highlights, arrows) is left alone.
+  /* =====================================================================
+   * Styles
+   * ===================================================================== */
   const HIDE = [
-    '.board-layout-nav',        // left nav bar
-    '#board-layout-sidebar',    // puzzle panel on the right
-    '#board-layout-main-2',
-    '#board-layout-comments',
-    '#mobile-top-section',
-    '.opened-chats-container',
-    '#board-layout-controls',   // thin control strip beside the board
-    '#board-layout-ad',
-    '.board-layout-ad',
+    '.board-layout-nav', '#board-layout-sidebar', '#board-layout-main-2', '#board-layout-comments',
+    '#mobile-top-section', '.opened-chats-container', '#board-layout-controls', '#board-layout-ad', '.board-layout-ad',
   ].join(', ');
+  const mix = (v, pct) => `color-mix(in srgb, var(--cc-${v}) ${pct}%, transparent)`;
 
   const style = document.createElement('style');
   style.textContent = `
+    :root { ${COLOURS.map(c => `--cc-${c.id}: ${c.def};`).join(' ')} --cc-board-scale: 1; }
     html.cc-focus :is(${HIDE}) { display: none !important; }
     html.cc-focus body { display: flex !important; justify-content: center; align-items: center; min-height: 100vh; }
+    html.cc-focus #board-layout-main { transform: scale(var(--cc-board-scale)); transform-origin: center; }
 
     #cc-focus-btn {
-      position: fixed; left: 68px; bottom: 16px; z-index: 99999;
-      padding: 8px 14px; border: none; border-radius: 6px;
-      background: #81b64c; color: #fff; font: 600 14px sans-serif;
-      cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.4);
+      position: fixed; left: 68px; bottom: 16px; z-index: 99999; padding: 8px 14px; border: none; border-radius: 6px;
+      background: #81b64c; color: #fff; font: 600 14px sans-serif; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.4);
     }
     #cc-focus-btn:hover { background: #a3d160; }
     html.cc-focus #cc-focus-btn { left: 16px; opacity: .5; }
     html.cc-focus #cc-focus-btn:hover { opacity: 1; }
 
-    /* Top-left panel: info box + hover menu, only in focus mode */
+    /* Panel (top left) */
     #cc-focus-panel { display: none; }
     html.cc-focus #cc-focus-panel {
-      display: block; position: fixed; top: 16px; left: 16px; z-index: 99998; width: 260px;
+      display: block; position: fixed; top: 16px; left: 16px; z-index: 99998; width: 240px;
       font: 14px/1.4 sans-serif; color: #fff;
     }
-    #cc-focus-panel .cc-box {
-      padding: 12px 14px; border-radius: 8px; background: rgba(255,255,255,.06);
-    }
+    #cc-focus-panel .cc-box { padding: 12px 14px; border-radius: 8px; background: #2f2d2a; border: 1px solid #3d3a36; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
     #cc-focus-panel .cc-tomove { display: flex; align-items: center; gap: 8px; font-weight: 700; }
     #cc-focus-panel .cc-swatch { width: 16px; height: 16px; border-radius: 3px; border: 1px solid #888; flex: none; }
     #cc-focus-panel .cc-msg { margin-top: 6px; color: #ddd; }
-    #cc-focus-panel .cc-msg:empty, #cc-focus-panel .cc-tomove:empty { display: none; }
-    #cc-focus-panel .cc-rating { margin-top: 10px; font-weight: 700; color: #bbb; font-variant-numeric: tabular-nums; }
-    #cc-focus-panel .cc-countdown { margin-top: 6px; color: #81b64c; font-weight: 700; }
-    #cc-focus-panel .cc-countdown:empty { display: none; }
+    #cc-focus-panel .cc-line { margin-top: 6px; font-variant-numeric: tabular-nums; }
+    #cc-focus-panel .cc-rating { margin-top: 10px; font-weight: 700; color: #bbb; }
+    #cc-focus-panel .cc-countdown { color: #81b64c; font-weight: 700; }
+    #cc-focus-panel .cc-aids { color: #ffd54f; font-weight: 700; }
+    #cc-focus-panel .cc-timer { color: #bbb; font-weight: 700; }
+    #cc-focus-panel .cc-timer.cc-over { color: #ef5350; }
+    #cc-focus-panel .cc-stats { color: #bbb; font-size: 13px; }
+    #cc-focus-panel .cc-spark { display: block; margin-top: 6px; width: 100%; height: 36px; }
+    #cc-focus-panel .cc-spark:empty { display: none; }
+    #cc-focus-panel :is(.cc-msg, .cc-tomove, .cc-line, .cc-rating):empty { display: none; }
 
-    /* Menu: hidden until the panel is hovered. Padding-top keeps the hover alive across the gap. */
+    /* Hover menu */
     #cc-focus-panel .cc-menu { display: none; padding-top: 8px; }
     #cc-focus-panel:hover .cc-menu { display: block; }
-    #cc-focus-panel .cc-menu .cc-box { display: flex; flex-direction: column; gap: 10px; }
-    #cc-focus-panel .cc-next {
+    #cc-focus-panel .cc-menu > .cc-box { display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 220px); overflow-y: auto; }
+    #cc-focus-panel .cc-btn {
       padding: 8px 12px; border: none; border-radius: 6px; background: #81b64c; color: #fff;
       font: 600 14px sans-serif; cursor: pointer;
     }
-    #cc-focus-panel .cc-next:hover { background: #a3d160; }
-    #cc-focus-panel .cc-next:disabled { background: #555; color: #999; cursor: default; }
+    #cc-focus-panel .cc-btn:hover { background: #a3d160; }
+    #cc-focus-panel .cc-btn:disabled { background: #555; color: #999; cursor: default; }
+    #cc-focus-panel .cc-btn.cc-small { padding: 5px 10px; font-size: 13px; background: #444; }
+    #cc-focus-panel .cc-btn.cc-small:hover { background: #555; }
     #cc-focus-panel label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #ddd; }
     #cc-focus-panel input[type=number] {
-      width: 64px; padding: 4px 6px; border: 1px solid #555; border-radius: 4px;
-      background: #222; color: #fff; font: 14px sans-serif; text-align: right;
+      width: 64px; padding: 4px 6px; border: 1px solid #555; border-radius: 4px; background: #222; color: #fff;
+      font: 14px sans-serif; text-align: right;
+    }
+    #cc-focus-panel input[type=range] { width: 120px; }
+    #cc-focus-panel input[type=color] { width: 36px; height: 24px; padding: 0; border: 1px solid #555; background: none; }
+    #cc-focus-panel textarea {
+      width: 100%; box-sizing: border-box; height: 70px; background: #222; color: #ddd; border: 1px solid #555;
+      border-radius: 4px; font: 11px monospace;
     }
     #cc-focus-panel .cc-hint-text { font-size: 12px; color: #888; }
-    /* Menu toggle (square rule) */
+    #cc-focus-panel .cc-section { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid #444; }
+    #cc-focus-panel .cc-section h4 { margin: 0; font-size: 12px; color: #aaa; font-weight: 700; }
+    #cc-focus-panel .cc-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    #cc-focus-panel .cc-check { justify-content: flex-start; font-size: 13px; cursor: pointer; }
+    #cc-focus-panel .cc-check input { margin: 0; }
     #cc-focus-panel .cc-menu-toggle {
       padding: 8px 12px; border: 1px solid #555; border-radius: 6px; background: transparent; color: #ddd;
       font: 600 14px sans-serif; cursor: pointer; text-align: left;
     }
     #cc-focus-panel .cc-menu-toggle:hover { border-color: #888; }
     #cc-focus-panel .cc-menu-toggle[aria-pressed="true"] { border-color: #81b64c; color: #fff; background: rgba(129,182,76,.15); }
+    #cc-focus-panel .cc-mistake { display: flex; gap: 8px; align-items: center; font-size: 12px; color: #bbb; }
+    #cc-focus-panel .cc-mistake a { color: #81b64c; cursor: pointer; }
+    #cc-focus-panel .cc-kbd { font: 12px/1.6 sans-serif; color: #bbb; }
+    #cc-focus-panel .cc-kbd b { display: inline-block; min-width: 16px; padding: 0 4px; border: 1px solid #555; border-radius: 3px; text-align: center; color: #fff; }
 
-    /* Square rule boxes drawn on the board */
-    .cc-square-layer { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
-    .cc-square-rule {
-      position: absolute; box-sizing: border-box; pointer-events: none;
-      border: 4px dashed rgba(255, 213, 79, .95); background: rgba(255, 213, 79, .14); border-radius: 4px;
-    }
-    .cc-square-rule.cc-promo-mark { border-style: solid; background: rgba(255, 213, 79, .35); border-width: 3px; }
-    /* Board-analysis toggles: just outside the board's left edge, vertically centred */
+    /* Board toggles, left of the board */
     #cc-attack-ctrl { display: none; }
     html.cc-focus #cc-attack-ctrl {
-      display: flex; flex-direction: column; gap: 8px; position: absolute; z-index: 10;
-      right: calc(100% + 12px); top: 50%; transform: translateY(-50%); width: 160px;
+      display: flex; flex-direction: column; gap: 6px; position: absolute; z-index: 10;
+      right: calc(100% + 10px); top: 50%; transform: translateY(-50%); width: 150px; max-height: 100%; overflow-y: auto;
       font: 12px/1.3 sans-serif; color: #aaa;
     }
     #cc-attack-ctrl .cc-toggle {
-      padding: 8px 10px; border: 1px solid #555; border-radius: 6px; background: rgba(255,255,255,.06); color: #ddd;
+      padding: 7px 10px; border: 1px solid #555; border-radius: 6px; background: #2f2d2a; color: #ddd;
       font: 600 13px sans-serif; cursor: pointer; text-align: left;
     }
     #cc-attack-ctrl .cc-toggle:hover { border-color: #888; }
     #cc-attack-ctrl .cc-toggle[aria-pressed="true"] { border-color: #81b64c; color: #fff; background: rgba(129,182,76,.15); }
-    #cc-attack-ctrl .cc-legend { display: none; flex-direction: column; gap: 4px; margin-bottom: 4px; }
+    #cc-attack-ctrl .cc-legend { display: none; flex-direction: column; gap: 3px; margin-bottom: 4px; }
     #cc-attack-ctrl .cc-toggle[aria-pressed="true"] + .cc-legend { display: flex; }
     #cc-attack-ctrl .cc-legend span {
       display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; box-sizing: border-box;
     }
+    #cc-attack-ctrl [hidden] { display: none !important; }
 
-    /* Markers drawn on the board. The square-XY classes are chess.com's own,
-       so they land on the right square whether the board is flipped or not. */
+    /* Board overlays. square-XY classes are chess.com's own, so markers land on the right square either way up. */
     .cc-attack-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
     .cc-mark { position: absolute; top: 0; left: 0; width: 12.5%; height: 12.5%; box-sizing: border-box; pointer-events: none; }
-    /* Attacked: solid ring */
-    .cc-attacked.cc-mine   { box-shadow: inset 0 0 0 4px rgba(255, 152, 0, .95); background: rgba(255, 152, 0, .18); }
-    .cc-attacked.cc-theirs { box-shadow: inset 0 0 0 4px rgba(66, 165, 245, .9);  background: rgba(66, 165, 245, .15); }
-    /* Undefended: dashed inner outline */
-    .cc-undefended.cc-mine   { outline: 4px dashed rgba(255, 152, 0, .95); outline-offset: -10px; }
-    .cc-undefended.cc-theirs { outline: 4px dashed rgba(66, 165, 245, .95); outline-offset: -10px; }
-    /* Pins: purple stripes on the pinned piece, purple dot on the piece doing the pinning */
-    .cc-pinned { background: repeating-linear-gradient(45deg, rgba(171, 71, 188, .45) 0 6px, transparent 6px 12px);
-                 box-shadow: inset 0 0 0 2px rgba(171, 71, 188, .95); }
-    /* Checks: green arrows from the piece to the square where it gives check */
-    .cc-checks-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-    .cc-pinner::after { content: ""; position: absolute; top: 6%; right: 6%; width: 22%; height: 22%;
-                        border-radius: 50%; background: #ab47bc; box-shadow: 0 0 0 2px #fff; }
+    .cc-attacked.cc-mine   { box-shadow: inset 0 0 0 4px var(--cc-mine);   background: ${mix('mine', 18)}; }
+    .cc-attacked.cc-theirs { box-shadow: inset 0 0 0 4px var(--cc-theirs); background: ${mix('theirs', 15)}; }
+    .cc-undefended.cc-mine   { outline: 4px dashed var(--cc-mine);   outline-offset: -10px; }
+    .cc-undefended.cc-theirs { outline: 4px dashed var(--cc-theirs); outline-offset: -10px; }
+    .cc-pinned { background: repeating-linear-gradient(45deg, ${mix('pin', 45)} 0 6px, transparent 6px 12px);
+                 box-shadow: inset 0 0 0 2px var(--cc-pin); }
+    .cc-dot::after { content: ""; position: absolute; top: 6%; right: 6%; width: 22%; height: 22%; border-radius: 50%;
+                     box-shadow: 0 0 0 2px #fff; background: var(--cc-dot); }
+    .cc-pinner { --cc-dot: var(--cc-pin); }
+    .cc-skewerer { --cc-dot: var(--cc-skewer); }
+    .cc-badge::before {
+      content: attr(data-badge); position: absolute; top: 5%; left: 5%; width: 26%; height: 26%; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center; font: 800 min(1.6vh, 14px)/1 sans-serif; color: #fff;
+      background: var(--cc-badge); box-shadow: 0 0 0 2px #fff;
+    }
+    .cc-hanging.cc-mine { --cc-badge: var(--cc-mine); }
+    .cc-hanging.cc-theirs { --cc-badge: var(--cc-theirs); }
+    .cc-discoverer { --cc-badge: var(--cc-skewer); }
+    .cc-skewered { outline: 4px dotted var(--cc-skewer); outline-offset: -6px; }
+    .cc-trapped { background: repeating-linear-gradient(45deg, rgba(0,0,0,.35) 0 3px, transparent 3px 9px),
+                              repeating-linear-gradient(-45deg, rgba(0,0,0,.35) 0 3px, transparent 3px 9px);
+                  box-shadow: inset 0 0 0 3px rgba(30,30,30,.8); }
+    .cc-kz-attacked { background: ${mix('danger', 35)}; }
+    .cc-kz-escape::after { content: ""; position: absolute; left: 38%; top: 38%; width: 24%; height: 24%; border-radius: 50%;
+                           background: var(--cc-check); box-shadow: 0 0 0 2px #fff; }
+    .cc-heat { }
+    .cc-flash { position: absolute; inset: 0; background: ${mix('danger', 45)}; pointer-events: none; z-index: 6;
+                animation: cc-flash .7s ease-out forwards; }
+    @keyframes cc-flash { from { opacity: 1; } to { opacity: 0; } }
+    .cc-arrows-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+
+    /* Square rule */
+    .cc-square-layer { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+    .cc-square-rule { position: absolute; box-sizing: border-box; pointer-events: none;
+                      border: 4px dashed rgba(255, 213, 79, .95); background: rgba(255, 213, 79, .14); border-radius: 4px; }
+    .cc-square-rule.cc-promo-mark { border-style: solid; background: rgba(255, 213, 79, .35); border-width: 3px; }
   `;
   document.head.appendChild(style);
 
-  // ---- Focus button ----
-  const btn = document.createElement('button');
-  btn.id = 'cc-focus-btn';
-  btn.textContent = 'Focus';
-
-  const isOn = () => document.documentElement.classList.contains('cc-focus');
-
-  function setFocus(on) {
-    document.documentElement.classList.toggle('cc-focus', on);
-    btn.textContent = on ? 'Show all' : 'Focus';
-    if (on) { wasSolved = isSolved(); updatePanel(); }
-    else cancelAutoNext();
-    updateAttacks();
-    updateSquareRule();
-    // let chess.com recalculate the board size for the new space
-    setTimeout(() => window.dispatchEvent(new Event('resize')), 100);
-  }
-
-  btn.addEventListener('click', async () => {
-    const on = !isOn();
-    setFocus(on);
-    try {
-      if (on && !document.fullscreenElement) await document.documentElement.requestFullscreen();
-      if (!on && document.fullscreenElement) await document.exitFullscreen();
-    } catch (e) {
-      console.log('Focus mode: fullscreen not available', e);
-    }
-  });
-
-  // Pressing Esc leaves fullscreen; restore the page at the same time
-  document.addEventListener('fullscreenchange', () => {
-    if (!document.fullscreenElement && isOn()) setFocus(false);
-  });
-
-  // ---- Panel (info box + hover menu) ----
-  const panel = document.createElement('div');
-  panel.id = 'cc-focus-panel';
-  panel.innerHTML = `
-    <div class="cc-box">
-      <div class="cc-tomove"></div>
-      <div class="cc-msg"></div>
-      <div class="cc-rating"></div>
-      <div class="cc-countdown"></div>
-    </div>
-    <div class="cc-menu">
-      <div class="cc-box">
-        <button class="cc-next" type="button">Next puzzle</button>
-        <label>Auto-next after (seconds)
-          <input class="cc-delay" type="number" min="0" step="0.5">
-        </label>
-        <div class="cc-hint-text">Leave empty to turn auto-next off.</div>
-        <button class="cc-menu-toggle cc-sqrule-toggle" type="button" aria-pressed="false">Square rule: Off</button>
-        <div class="cc-hint-text">When on, right-click a pawn to draw its square. Right-click it again to remove it.</div>
-      </div>
-    </div>`;
-  const elToMove = panel.querySelector('.cc-tomove');
-  const elMsg = panel.querySelector('.cc-msg');
-  const elRating = panel.querySelector('.cc-rating');
-  const elCountdown = panel.querySelector('.cc-countdown');
-  const elNext = panel.querySelector('.cc-next');
-  const elDelay = panel.querySelector('.cc-delay');
-
-  // Delay setting: a number (0 or more) = seconds; empty = auto-next off
-  const OFF = 'off';
-  function loadDelayField() {
-    let raw = null;
-    try { raw = localStorage.getItem(DELAY_KEY); } catch (e) { /* ignore */ }
-    elDelay.value = raw === OFF ? '' : String(getDelaySeconds());
-  }
-  function autoNextEnabled() {
-    try { return localStorage.getItem(DELAY_KEY) !== OFF; } catch (e) { return true; }
-  }
-  elDelay.addEventListener('change', () => {
-    const v = parseFloat(elDelay.value);
-    if (elDelay.value.trim() === '') setDelaySeconds(OFF);
-    else if (!isNaN(v) && v >= 0) setDelaySeconds(v);
-    loadDelayField();
-    // Don't let typing in the box trigger chess.com keyboard shortcuts
-  });
-  elDelay.addEventListener('keydown', e => e.stopPropagation());
-  loadDelayField();
-
-  elNext.addEventListener('click', () => {
-    cancelAutoNext();
-    clickNext();
-  });
-
   const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  function coachBubble() {
-    return document.querySelector('#board-layout-sidebar .bot-speech-content-botMessage');
-  }
-
-  function updatePanel() {
-    if (!isOn()) return;
-    const bubble = coachBubble();
-
-    // First line ("Black to move", "Solved", ...) with a coloured square for the side to move
-    const detail = bubble && bubble.querySelector('.coach-feedback-detail-component');
-    const detailText = detail ? detail.textContent.trim() : '';
-    const colour = detail && detail.querySelector('.coach-feedback-detail-white-to-move') ? '#fff'
-                 : detail && detail.querySelector('.coach-feedback-detail-black-to-move') ? '#000' : null;
-    const lineKey = (colour || '') + '|' + detailText;
-    if (elToMove.dataset.key !== lineKey) {
-      elToMove.dataset.key = lineKey;
-      elToMove.textContent = '';
-      if (detailText) {
-        if (colour) {
-          const sw = document.createElement('span');
-          sw.className = 'cc-swatch';
-          sw.style.background = colour;
-          elToMove.append(sw);
-        }
-        elToMove.append(detailText);
+  /* =====================================================================
+   * Sounds (Web Audio beeps; only when the "Sound cues" feature is on)
+   * ===================================================================== */
+  let audioCtx = null;
+  function beep(freqs, dur = 0.12, gap = 0.02, vol = 0.08) {
+    if (!featureOn('sounds') || !isOn()) return;
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      let t = audioCtx.currentTime;
+      for (const f of freqs) {
+        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.type = 'sine'; o.frequency.value = f;
+        g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(g).connect(audioCtx.destination);
+        o.start(t); o.stop(t + dur);
+        t += dur + gap;
       }
-    }
-
-    // Rest of the message ("Can you find a way to win material?")
-    let msg = '';
-    if (bubble) {
-      const copy = bubble.cloneNode(true);
-      copy.querySelectorAll('.coach-feedback-detail-component, svg, button').forEach(e => e.remove());
-      msg = copy.textContent.replace(/\s+/g, ' ').trim();
-    }
-    setText(elMsg, msg);
-
-    // Rating
-    const rating = document.querySelector('#board-layout-sidebar .user-rating-animated-rating');
-    setText(elRating, rating ? 'Rating: ' + rating.textContent.trim() : '');
-
-    // Manual Next button is only usable when chess.com offers "Next Puzzle"
-    const next = findNextButton();
-    const disabled = !next;
-    if (elNext.disabled !== disabled) elNext.disabled = disabled;
+    } catch (e) { /* audio unavailable */ }
   }
+  const sound = {
+    solved: () => beep([660, 880], 0.12),
+    wrong: () => beep([220], 0.3),
+    tick: () => beep([1200], 0.05, 0, 0.05),
+  };
 
-  // ---- Solved detection + auto next ----
-  // chess.com's "Next Puzzle" can be an icon-only button, so match its aria-label as well as its text.
-  function findNextButton() {
-    return [...document.querySelectorAll('#board-layout-sidebar button')].find(b =>
-      /next puzzle/i.test((b.getAttribute('aria-label') || '') + ' ' + b.textContent) && !b.disabled);
-  }
-
-  function clickNext() {
-    const next = findNextButton();
-    if (next) next.click();
-    return !!next;
-  }
-
-  function isSolved() {
-    const t = document.querySelector('#board-layout-sidebar .coach-feedback-detail-text');
-    return !!t && /^\s*solved\s*$/i.test(t.textContent);
-  }
-
-  let wasSolved = false;
-  let autoNextTimer = null;
-  let countdownTimer = null;
-
-  function cancelAutoNext() {
-    clearTimeout(autoNextTimer);
-    clearInterval(countdownTimer);
-    autoNextTimer = countdownTimer = null;
-    setText(elCountdown, '');
-  }
-
-  function startAutoNext() {
-    cancelAutoNext();
-    if (!autoNextEnabled()) return;
-    const delayMs = getDelaySeconds() * 1000;
-    const end = Date.now() + delayMs;
-    const tick = () => {
-      const left = Math.max(0, (end - Date.now()) / 1000);
-      setText(elCountdown, `Next puzzle in ${left.toFixed(1)}s`);
-    };
-    tick();
-    countdownTimer = setInterval(tick, 100);
-
-    // After the delay, click "Next Puzzle"; if it isn't ready yet keep trying for up to 10 s
-    autoNextTimer = setTimeout(function tryNext(attempt = 0) {
-      if (!isOn() || !isSolved()) return cancelAutoNext();
-      if (clickNext()) return cancelAutoNext();
-      if (attempt < 40) autoNextTimer = setTimeout(() => tryNext(attempt + 1), 250);
-      else cancelAutoNext();
-    }, delayMs);
-  }
-
-  function checkSolved() {
-    const solved = isSolved();
-    if (solved && !wasSolved && isOn()) startAutoNext();
-    if (!solved && wasSolved) cancelAutoNext();   // new puzzle loaded (or user moved on)
-    wasSolved = solved;
-  }
-
-  // ---- Board analysis overlays: attacked pieces, undefended pieces, pins ----
-  const ORANGE = 'rgba(255,152,0,.95)', BLUE = 'rgba(66,165,245,.9)', PURPLE = '#ab47bc', GREEN = 'rgba(76,175,80,.9)';
-  const TOGGLES = [
-    // Every toggle cycles Off -> Theirs -> All.
-    //   Theirs = only what concerns the opponent's pieces / king (good news for you)
-    //   All    = the same for your own pieces / king too
-    // legacyOn: which state an old "on" setting (stored as '1' before v1.12) should become
-    { id: 'attacked', label: 'Attacked pieces', store: 'ccFocusShowAttacks', legacyOn: 2, legend: `
-        <div class="cc-only-all"><span style="background:${ORANGE}"></span>Your piece is attacked</div>
-        <div><span style="background:${BLUE}"></span>You attack their piece</div>` },
-    { id: 'undefended', label: 'Undefended pieces', store: 'ccFocusShowUndefended', legacyOn: 2, legend: `
-        <div class="cc-only-all"><span style="border:2px dashed ${ORANGE}"></span>Your piece, undefended</div>
-        <div><span style="border:2px dashed ${BLUE}"></span>Their piece, undefended</div>` },
-    { id: 'pins', label: 'Pins', store: 'ccFocusShowPins', legacyOn: 2, legend: `
-        <div><span style="background:repeating-linear-gradient(45deg,${PURPLE} 0 3px,transparent 3px 6px);border:1px solid ${PURPLE}"></span>Pinned piece</div>
-        <div><span style="background:${PURPLE};border-radius:50%"></span>Piece doing the pinning</div>
-        <div class="cc-only-theirs" style="color:#888">Only their pinned pieces</div>` },
-    { id: 'checks', label: 'Checks', store: 'ccFocusShowChecks', legacyOn: 1, legend: `
-        <div><span style="background:linear-gradient(90deg,transparent 0 10%,${GREEN} 10% 90%,transparent 90%);height:4px;vertical-align:3px"></span>Your moves that give check</div>
-        <div class="cc-only-all"><span style="background:linear-gradient(90deg,transparent 0 10%,${ORANGE} 10% 90%,transparent 90%);height:4px;vertical-align:3px"></span>Their moves that give check</div>` },
-  ];
-  const show = {};
-
-  const attackCtrl = document.createElement('div');
-  attackCtrl.id = 'cc-attack-ctrl';
-  for (const t of TOGGLES) {
-    // show[id] is a state number: 0 = off; 1 = on (or the 2nd state of a multi-state toggle); 2 = 3rd state, ...
-    const states = ['Off', 'Theirs', 'All'];
-    let saved = null, migrated = false;
-    try { saved = localStorage.getItem(t.store); migrated = !!localStorage.getItem(t.store + 'V2'); } catch (e) { /* ignore */ }
-    show[t.id] = saved === null ? 0
-               : (saved === '1' && !migrated) ? t.legacyOn            // setting saved by an older version
-               : Math.min(2, Math.max(0, parseInt(saved, 10) || 0));
-    const b = document.createElement('button');
-    b.className = 'cc-toggle';
-    b.type = 'button';
-    const legend = document.createElement('div');
-    legend.className = 'cc-legend';
-    legend.innerHTML = t.legend;
-    const sync = () => {
-      b.setAttribute('aria-pressed', String(show[t.id] > 0));
-      b.textContent = `${t.label}: ${states[show[t.id]]}`;
-      // In "Theirs" mode only the "their piece" line of the key applies
-      legend.querySelectorAll('.cc-only-all').forEach(el => { el.style.display = show[t.id] === 1 ? 'none' : ''; });
-      legend.querySelectorAll('.cc-only-theirs').forEach(el => { el.style.display = show[t.id] === 1 ? '' : 'none'; });
-    };
-    sync();
-    b.addEventListener('click', () => {
-      show[t.id] = (show[t.id] + 1) % states.length;
-      try {
-        localStorage.setItem(t.store, String(show[t.id]));
-        localStorage.setItem(t.store + 'V2', '1');
-      } catch (e) { /* ignore */ }
-      sync();
-      overlayKey = null;
-      updateAttacks();
-    });
-    attackCtrl.append(b, legend);
-  }
-
-  // Keep the controls attached to the board area (chess.com can re-render it)
-  function placeAttackCtrl() {
-    const main = document.querySelector('#board-layout-main');
-    if (main && attackCtrl.parentElement !== main) main.appendChild(attackCtrl);
-  }
-  let overlayKey = null;   // last drawn state, so we only redraw when something changed
-
-  // Read the position from chess.com's piece elements: class "piece wp square-72" = white pawn on file 7, rank 2
+  /* =====================================================================
+   * Chess logic (reads chess.com's piece elements: "piece wp square-72" = white pawn on g2)
+   * ===================================================================== */
   function readBoard(board) {
-    const pos = new Map();   // "fr" -> { colour: 'w'|'b', type: 'p'|'n'|'b'|'r'|'q'|'k' }
+    const pos = new Map();
+    if (!board) return pos;
     for (const el of board.querySelectorAll('.piece')) {
       if (el.classList.contains('dragging')) continue;
       let sq = null, code = null;
@@ -421,27 +287,26 @@
 
   const ORTHO = [[1,0],[-1,0],[0,1],[0,-1]];
   const DIAG = [[1,1],[1,-1],[-1,1],[-1,-1]];
+  const KNIGHT = [[1,2],[2,1],[2,-1],[1,-2],[-1,-2],[-2,-1],[-2,1],[-1,2]];
   const onBoard = (x, y) => x >= 1 && x <= 8 && y >= 1 && y <= 8;
   const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
+  const other = c => (c === 'w' ? 'b' : 'w');
+  const slideDirs = t => (t === 'b' ? DIAG : t === 'r' ? ORTHO : t === 'q' ? [...ORTHO, ...DIAG] : []);
 
-  function slideDirs(type) {
-    return type === 'b' ? DIAG : type === 'r' ? ORTHO : type === 'q' ? [...ORTHO, ...DIAG] : [];
-  }
-
-  // Squares the piece on (f, r) attacks or defends (includes squares holding its own pieces)
+  // Squares the piece on (f, r) attacks or defends (including squares holding its own pieces)
   function attacksFrom(pos, f, r, piece) {
     const out = [];
     const add = (x, y) => { if (onBoard(x, y)) out.push(`${x}${y}`); };
     switch (piece.type) {
       case 'p': { const dy = piece.colour === 'w' ? 1 : -1; add(f - 1, r + dy); add(f + 1, r + dy); break; }
-      case 'n': for (const [dx, dy] of [[1,2],[2,1],[2,-1],[1,-2],[-1,-2],[-2,-1],[-2,1],[-1,2]]) add(f + dx, r + dy); break;
+      case 'n': for (const [dx, dy] of KNIGHT) add(f + dx, r + dy); break;
       case 'k': for (const [dx, dy] of [...ORTHO, ...DIAG]) add(f + dx, r + dy); break;
       default:
         for (const [dx, dy] of slideDirs(piece.type)) {
           let x = f + dx, y = r + dy;
           while (onBoard(x, y)) {
             out.push(`${x}${y}`);
-            if (pos.has(`${x}${y}`)) break;   // blocked
+            if (pos.has(`${x}${y}`)) break;
             x += dx; y += dy;
           }
         }
@@ -449,59 +314,39 @@
     return out;
   }
 
-  // Pins: a bishop/rook/queen looks through an enemy piece at a more valuable enemy piece (or the king) behind it
-  // onlyBy: if given ('w' or 'b'), only pins made by that side's pieces
-  function findPins(pos, onlyBy = null) {
-    const pinned = new Set(), pinners = new Set();
-    for (const [sq, attacker] of pos) {
-      if (onlyBy && attacker.colour !== onlyBy) continue;
-      const f = +sq[0], r = +sq[1];
-      for (const [dx, dy] of slideDirs(attacker.type)) {
-        let x = f + dx, y = r + dy, first = null;
-        while (onBoard(x, y)) {
-          const here = pos.get(`${x}${y}`);
-          if (here) {
-            if (!first) {
-              if (here.colour === attacker.colour) break;   // own piece in the way
-              first = { sq: `${x}${y}`, piece: here };
-            } else {
-              if (here.colour === first.piece.colour &&
-                  (here.type === 'k' || VALUE[here.type] > VALUE[first.piece.type])) {
-                pinned.add(first.sq);
-                pinners.add(sq);
-              }
-              break;
-            }
-          }
-          x += dx; y += dy;
-        }
+  // For every square: the pieces of each colour that attack/defend it
+  function coverage(pos) {
+    const cover = new Map();
+    for (const [sq, piece] of pos) {
+      for (const t of attacksFrom(pos, +sq[0], +sq[1], piece)) {
+        let c = cover.get(t);
+        if (!c) cover.set(t, (c = { w: [], b: [] }));
+        c[piece.colour].push(piece.type);
       }
     }
-    return { pinned, pinners };
+    return cover;
   }
+  const coverAt = (cover, sq) => cover.get(sq) || { w: [], b: [] };
+  const minValue = types => Math.min(...types.map(t => VALUE[t]));
 
-  // ---- Checks: moves for `side` that give check (pseudo-legal moves, minus ones leaving own king in check) ----
   function isAttacked(pos, sq, byColour) {
-    for (const [from, piece] of pos) {
-      if (piece.colour !== byColour) continue;
-      if (attacksFrom(pos, +from[0], +from[1], piece).includes(sq)) return true;
+    for (const [from, p] of pos) {
+      if (p.colour === byColour && attacksFrom(pos, +from[0], +from[1], p).includes(sq)) return true;
     }
     return false;
   }
-
   function kingSquare(pos, colour) {
     for (const [sq, p] of pos) if (p.colour === colour && p.type === 'k') return sq;
     return null;
   }
 
+  // Pseudo-legal moves for one piece (no castling or en passant)
   function movesFor(pos, from, piece) {
     const f = +from[0], r = +from[1];
-    const out = [];   // { to, promo }
+    const out = [];
     const occ = (x, y) => pos.get(`${x}${y}`);
     if (piece.type === 'p') {
-      const dy = piece.colour === 'w' ? 1 : -1;
-      const start = piece.colour === 'w' ? 2 : 7;
-      const last = piece.colour === 'w' ? 8 : 1;
+      const dy = piece.colour === 'w' ? 1 : -1, start = piece.colour === 'w' ? 2 : 7, last = piece.colour === 'w' ? 8 : 1;
       const push = (x, y) => {
         if (y === last) for (const promo of ['q', 'n']) out.push({ to: `${x}${y}`, promo });
         else out.push({ to: `${x}${y}` });
@@ -523,105 +368,913 @@
     return out.filter(m => { const t = pos.get(m.to); return !(t && t.type === 'k'); });
   }
 
-  function findChecks(pos, side) {
-    const enemy = side === 'w' ? 'b' : 'w';
-    if (!kingSquare(pos, enemy)) return [];
-    const checks = [];
+  // Legal moves for a side: each { from, to, piece, captured, next } (next = position after the move)
+  function legalMoves(pos, side) {
+    const enemy = other(side);
+    const list = [];
     for (const [from, piece] of pos) {
       if (piece.colour !== side) continue;
       for (const m of movesFor(pos, from, piece)) {
         const next = new Map(pos);
         next.delete(from);
-        next.set(m.to, m.promo ? { colour: side, type: m.promo } : piece);
-        const myKing = kingSquare(next, side);
-        if (myKing && isAttacked(next, myKing, enemy)) continue;            // illegal: own king left in check
-        if (isAttacked(next, kingSquare(next, enemy), side)) checks.push({ from, to: m.to });
+        const moved = m.promo ? { colour: side, type: m.promo } : piece;
+        next.set(m.to, moved);
+        const k = kingSquare(next, side);
+        if (k && isAttacked(next, k, enemy)) continue;
+        list.push({ from, to: m.to, piece: moved, captured: pos.get(m.to) || null, next });
       }
     }
-    // A pawn promoting to both queen and knight can give the same check twice: keep one arrow
-    const seen = new Set();
-    return checks.filter(c => { const k = c.from + c.to; if (seen.has(k)) return false; seen.add(k); return true; });
+    return list;
   }
 
-  function drawCheckArrows(layer, checks, flipped, colour, headId) {
+  const dedupe = moves => { const seen = new Set(); return moves.filter(m => { const k = m.from + m.to; if (seen.has(k)) return false; seen.add(k); return true; }); };
+
+  function findChecks(pos, side) {
+    const ek = kingSquare(pos, other(side));
+    if (!ek) return [];
+    return dedupe(legalMoves(pos, side).filter(m => isAttacked(m.next, kingSquare(m.next, other(side)), side)));
+  }
+
+  function findCaptures(pos, side) {
+    return dedupe(legalMoves(pos, side).filter(m => m.captured));
+  }
+
+  // Forks: after the move, the moved piece attacks 2+ worthwhile enemy pieces
+  // (the king, anything worth more than the forking piece, or anything undefended),
+  // and the forking piece isn't simply lost (it gives check, or its square is safe).
+  function findForks(pos, side) {
+    const enemy = other(side);
+    const out = [];
+    for (const m of legalMoves(pos, side)) {
+      const cover = coverage(m.next);
+      const targets = attacksFrom(m.next, +m.to[0], +m.to[1], m.piece).filter(sq => {
+        const t = m.next.get(sq);
+        if (!t || t.colour !== enemy) return false;
+        return t.type === 'k' || VALUE[t.type] > VALUE[m.piece.type] || coverAt(cover, sq)[enemy].length === 0;
+      });
+      if (targets.length < 2) continue;
+      const givesCheck = targets.some(sq => m.next.get(sq).type === 'k');
+      const c = coverAt(cover, m.to);
+      const safe = c[enemy].length === 0 || (c[side].length > 0 && minValue(c[enemy]) >= VALUE[m.piece.type]);
+      if (givesCheck || safe) out.push(m);
+    }
+    return dedupe(out);
+  }
+
+  // Hanging: attacked and either undefended, or attacked by something worth less
+  function findHanging(pos, cover) {
+    const out = [];
+    for (const [sq, p] of pos) {
+      if (p.type === 'k') continue;
+      const c = coverAt(cover, sq);
+      const att = c[other(p.colour)], def = c[p.colour];
+      if (att.length && (def.length === 0 || minValue(att) < VALUE[p.type])) out.push(sq);
+    }
+    return out;
+  }
+
+  // Pins: a slider looks through an enemy piece at a more valuable enemy piece (or the king) behind it
+  function findPins(pos, onlyBy = null) {
+    const pinned = new Set(), pinners = new Set();
+    for (const [sq, attacker] of pos) {
+      if (onlyBy && attacker.colour !== onlyBy) continue;
+      for (const [dx, dy] of slideDirs(attacker.type)) {
+        let x = +sq[0] + dx, y = +sq[1] + dy, first = null;
+        while (onBoard(x, y)) {
+          const here = pos.get(`${x}${y}`);
+          if (here) {
+            if (!first) {
+              if (here.colour === attacker.colour) break;
+              first = { sq: `${x}${y}`, piece: here };
+            } else {
+              if (here.colour === first.piece.colour && (here.type === 'k' || VALUE[here.type] > VALUE[first.piece.type])) {
+                pinned.add(first.sq); pinners.add(sq);
+              }
+              break;
+            }
+          }
+          x += dx; y += dy;
+        }
+      }
+    }
+    return { pinned, pinners };
+  }
+
+  // Skewers: a slider attacks a valuable enemy piece (or the king) with a less valuable enemy piece behind it.
+  // Discovered attacks: one of your pieces blocks your own slider's line to a worthwhile enemy piece,
+  // so moving it off the line uncovers the attack.
+  function findSkewersAndDiscoveries(pos, side) {
+    const enemy = other(side);
+    const skewered = new Set(), skewerers = new Set(), discoverers = new Set();
+    const cover = coverage(pos);
+    let legal = null;
+    for (const [sq, s] of pos) {
+      if (s.colour !== side) continue;
+      for (const [dx, dy] of slideDirs(s.type)) {
+        let x = +sq[0] + dx, y = +sq[1] + dy, first = null;
+        const line = [];
+        while (onBoard(x, y)) {
+          const key = `${x}${y}`;
+          const here = pos.get(key);
+          if (here) {
+            if (!first) { first = { sq: key, piece: here }; }
+            else {
+              if (first.piece.colour === enemy && here.colour === enemy &&
+                  (first.piece.type === 'k' || VALUE[first.piece.type] > VALUE[here.type])) {
+                skewered.add(first.sq); skewerers.add(sq);
+              }
+              if (first.piece.colour === side && here.colour === enemy &&
+                  (here.type === 'k' || VALUE[here.type] >= 3 || coverAt(cover, key)[enemy].length === 0)) {
+                legal = legal || legalMoves(pos, side);
+                const lineSet = new Set([...line, sq]);
+                if (legal.some(m => m.from === first.sq && !lineSet.has(m.to))) discoverers.add(first.sq);
+              }
+              break;
+            }
+          }
+          if (!first) line.push(key); else if (!line.includes(key)) line.push(key);
+          x += dx; y += dy;
+        }
+      }
+    }
+    return { skewered, skewerers, discoverers };
+  }
+
+  // Trapped: a piece (not pawn/king) that is under threat and has no safe square to go to
+  function findTrapped(pos, side) {
+    const enemy = other(side);
+    const out = [];
+    const cover = coverage(pos);
+    const moves = legalMoves(pos, side);
+    const threatened = (sq, p, cv) => {
+      const c = coverAt(cv, sq);
+      return c[enemy].length > 0 && (c[side].length === 0 || minValue(c[enemy]) < VALUE[p.type]);
+    };
+    for (const [sq, p] of pos) {
+      if (p.colour !== side || p.type === 'p' || p.type === 'k') continue;
+      if (!threatened(sq, p, cover)) continue;
+      const escapes = moves.filter(m => m.from === sq).filter(m => !threatened(m.to, p, coverage(m.next)));
+      if (escapes.length === 0) out.push(sq);
+    }
+    return out;
+  }
+
+  // King safety: squares around a king the enemy attacks, and the king's free escape squares
+  function kingZone(pos, colour) {
+    const k = kingSquare(pos, colour);
+    if (!k) return { attacked: [], escapes: [] };
+    const without = new Map(pos);
+    without.delete(k);                       // so sliders "see through" where the king stands
+    const attacked = [], escapes = [];
+    for (const [dx, dy] of [...ORTHO, ...DIAG]) {
+      const x = +k[0] + dx, y = +k[1] + dy;
+      if (!onBoard(x, y)) continue;
+      const sq = `${x}${y}`;
+      const occ = pos.get(sq);
+      if (isAttacked(without, sq, other(colour))) attacked.push(sq);
+      else if (!occ || occ.colour !== colour) escapes.push(sq);
+    }
+    return { attacked, escapes };
+  }
+
+  // FEN of a position (castling / en passant unknown)
+  function toFen(pos, sideToMove) {
+    const rows = [];
+    for (let r = 8; r >= 1; r--) {
+      let row = '', empty = 0;
+      for (let f = 1; f <= 8; f++) {
+        const p = pos.get(`${f}${r}`);
+        if (!p) { empty++; continue; }
+        if (empty) { row += empty; empty = 0; }
+        row += p.colour === 'w' ? p.type.toUpperCase() : p.type;
+      }
+      if (empty) row += empty;
+      rows.push(row);
+    }
+    return `${rows.join('/')} ${sideToMove} - - 0 1`;
+  }
+  const posKey = pos => [...pos].map(([s, p]) => s + p.colour + p.type).sort().join('');
+  function posDiff(a, b) {
+    let n = 0;
+    for (let f = 1; f <= 8; f++) for (let r = 1; r <= 8; r++) {
+      const k = `${f}${r}`, x = a.get(k), y = b.get(k);
+      if ((x && x.colour + x.type) !== (y && y.colour + y.type)) n++;
+    }
+    return n;
+  }
+
+  /* =====================================================================
+   * Focus button
+   * ===================================================================== */
+  const btn = document.createElement('button');
+  btn.id = 'cc-focus-btn';
+  btn.textContent = 'Focus';
+
+  function setFocus(on) {
+    document.documentElement.classList.toggle('cc-focus', on);
+    btn.textContent = on ? 'Show all' : 'Focus';
+    if (on) { wasSolved = isSolved(); startSession(); }
+    else cancelAutoNext();
+    applyBoardScale();
+    refreshAll(true);
+    setTimeout(() => window.dispatchEvent(new Event('resize')), 100);
+  }
+  async function toggleFocus() {
+    const on = !isOn();
+    setFocus(on);
+    try {
+      if (on && !document.fullscreenElement) await document.documentElement.requestFullscreen();
+      if (!on && document.fullscreenElement) await document.exitFullscreen();
+    } catch (e) { console.log('Focus mode: fullscreen not available', e); }
+  }
+  btn.addEventListener('click', toggleFocus);
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && isOn()) setFocus(false);
+  });
+
+  /* =====================================================================
+   * Panel + hover menu
+   * ===================================================================== */
+  const panel = document.createElement('div');
+  panel.id = 'cc-focus-panel';
+  panel.innerHTML = `
+    <div class="cc-box">
+      <div class="cc-tomove"></div>
+      <div class="cc-msg"></div>
+      <div class="cc-rating"></div>
+      <div class="cc-line cc-timer" data-feature="timer"></div>
+      <div class="cc-line cc-stats" data-feature="stats"></div>
+      <svg class="cc-spark" data-feature="sparkline" viewBox="0 0 230 36" preserveAspectRatio="none"></svg>
+      <div class="cc-line cc-aids"></div>
+      <div class="cc-line cc-countdown"></div>
+    </div>
+    <div class="cc-menu">
+      <div class="cc-box">
+        <button class="cc-btn cc-next" type="button">Next puzzle</button>
+        <label>Auto-next after (seconds) <input class="cc-delay" type="number" min="0" step="0.5"></label>
+        <div class="cc-hint-text">Leave empty to turn auto-next off.</div>
+        <button class="cc-menu-toggle cc-sqrule-toggle" type="button" aria-pressed="false">Square rule: Off</button>
+        <div class="cc-hint-text">When on, right-click a pawn to draw its square. Right-click it again to remove it.</div>
+
+        <div class="cc-section" data-feature="hideAids">
+          <h4>Hide aids until stuck</h4>
+          <label>Show aids after (seconds) <input class="cc-aids-delay" type="number" min="0" step="1"></label>
+          <button class="cc-btn cc-small cc-show-aids" type="button">Show aids now</button>
+        </div>
+        <div class="cc-section" data-feature="timer">
+          <h4>Timer</h4>
+          <label>Turn red after (seconds) <input class="cc-timer-limit" type="number" min="0" step="5"></label>
+        </div>
+        <div class="cc-section" data-feature="stats">
+          <h4>Session stats</h4>
+          <button class="cc-btn cc-small cc-reset-stats" type="button">Reset session</button>
+        </div>
+        <div class="cc-section" data-feature="boardSize">
+          <h4>Board size</h4>
+          <label><input class="cc-scale" type="range" min="50" max="130" step="5"> <span class="cc-scale-val"></span></label>
+        </div>
+        <div class="cc-section" data-feature="colours">
+          <h4>Colours</h4>
+          <div class="cc-colours"></div>
+          <button class="cc-btn cc-small cc-reset-colours" type="button">Reset colours</button>
+        </div>
+        <div class="cc-section" data-feature="mistakes">
+          <h4>Mistake log</h4>
+          <div class="cc-mistakes"></div>
+          <button class="cc-btn cc-small cc-clear-mistakes" type="button">Clear log</button>
+        </div>
+        <div class="cc-section" data-feature="shortcuts">
+          <h4>Keyboard shortcuts</h4>
+          <div class="cc-kbd"><b>F</b> focus mode &nbsp;<b>N</b> next &nbsp;<b>H</b> hint &nbsp;<b>R</b> retry<br>
+            <b>A</b> show aids now &nbsp;<b>1</b>–<b>9</b>, <b>0</b> board toggles (top to bottom)</div>
+        </div>
+        <div class="cc-section" data-feature="settingsIO">
+          <h4>Settings</h4>
+          <textarea class="cc-settings-text" placeholder="Click Export to copy your settings, or paste settings here and click Import."></textarea>
+          <div class="cc-row">
+            <button class="cc-btn cc-small cc-export" type="button">Export</button>
+            <button class="cc-btn cc-small cc-import" type="button">Import</button>
+          </div>
+        </div>
+
+        <div class="cc-section cc-features"><h4>Features</h4></div>
+      </div>
+    </div>`;
+  const $p = sel => panel.querySelector(sel);
+  const elToMove = $p('.cc-tomove'), elMsg = $p('.cc-msg'), elRating = $p('.cc-rating'), elCountdown = $p('.cc-countdown');
+  const elTimer = $p('.cc-timer'), elStats = $p('.cc-stats'), elSpark = $p('.cc-spark'), elAids = $p('.cc-aids');
+  const elNext = $p('.cc-next'), elDelay = $p('.cc-delay');
+
+  // Inputs in the panel must not trigger chess.com or our own keyboard shortcuts
+  panel.addEventListener('keydown', e => { if (e.target.matches('input, textarea')) e.stopPropagation(); });
+
+  // Feature checkboxes
+  {
+    const box = $p('.cc-features');
+    let group = null;
+    for (const f of FEATURES) {
+      if (f.group !== group) {
+        group = f.group;
+        const h = document.createElement('div');
+        h.className = 'cc-hint-text';
+        h.textContent = group;
+        box.appendChild(h);
+      }
+      const lab = document.createElement('label');
+      lab.className = 'cc-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = featureOn(f.id);
+      cb.addEventListener('change', () => {
+        features[f.id] = cb.checked;
+        store.setJson('ccFocusFeatures', features);
+        applyFeatures();
+      });
+      lab.append(cb, document.createTextNode(f.label));
+      box.appendChild(lab);
+    }
+  }
+
+  // Show/hide everything that belongs to a feature
+  function applyFeatures() {
+    for (const el of document.querySelectorAll('[data-feature]')) {
+      const on = el.dataset.feature.split(' ').every(featureOn);
+      el.hidden = !on;
+      if (el instanceof SVGElement) el.style.display = on ? '' : 'none';
+    }
+    for (const t of BOARD_TOGGLES) {
+      if (!t.feature) continue;
+      const on = featureOn(t.feature);
+      t.button.hidden = !on;
+      t.legendEl.hidden = !on;
+      if (!on && show[t.id]) { show[t.id] = 0; t.sync(); }
+    }
+    applyColours();
+    applyBoardScale();
+    if (!featureOn('hideAids')) aidsHiddenUntil = 0;
+    renderMistakes();
+    update();
+    refreshAll(true);
+  }
+
+  // ---- Auto-next delay ----
+  const DELAY_KEY = 'ccFocusAutoNextSeconds', OFF = 'off';
+  function getDelaySeconds() {
+    const v = parseFloat(store.get(DELAY_KEY, '2'));
+    return !isNaN(v) && v >= 0 ? v : 2;
+  }
+  const autoNextEnabled = () => store.get(DELAY_KEY) !== OFF;
+  function loadDelayField() { elDelay.value = store.get(DELAY_KEY) === OFF ? '' : String(getDelaySeconds()); }
+  elDelay.addEventListener('change', () => {
+    const v = parseFloat(elDelay.value);
+    if (elDelay.value.trim() === '') store.set(DELAY_KEY, OFF);
+    else if (!isNaN(v) && v >= 0) store.set(DELAY_KEY, v);
+    loadDelayField();
+  });
+  loadDelayField();
+  elNext.addEventListener('click', () => { cancelAutoNext(); clickNext(); });
+
+  // ---- Hide aids ----
+  const AIDS_KEY = 'ccFocusAidsDelay';
+  const aidsDelay = () => { const v = parseFloat(store.get(AIDS_KEY, '20')); return isNaN(v) ? 20 : Math.max(0, v); };
+  $p('.cc-aids-delay').value = aidsDelay();
+  $p('.cc-aids-delay').addEventListener('change', e => { store.set(AIDS_KEY, Math.max(0, parseFloat(e.target.value) || 0)); e.target.value = aidsDelay(); });
+  let aidsHiddenUntil = 0;
+  const aidsHidden = () => featureOn('hideAids') && Date.now() < aidsHiddenUntil;
+  function showAidsNow() { aidsHiddenUntil = 0; refreshAll(true); }
+  $p('.cc-show-aids').addEventListener('click', showAidsNow);
+
+  // ---- Timer limit ----
+  const TIMER_KEY = 'ccFocusTimerLimit';
+  $p('.cc-timer-limit').value = store.get(TIMER_KEY, '60');
+  $p('.cc-timer-limit').addEventListener('change', e => store.set(TIMER_KEY, e.target.value.trim()));
+
+  // ---- Board size ----
+  const SCALE_KEY = 'ccFocusBoardScale';
+  const elScale = $p('.cc-scale'), elScaleVal = $p('.cc-scale-val');
+  elScale.value = store.get(SCALE_KEY, '100');
+  function applyBoardScale() {
+    const pct = featureOn('boardSize') ? parseInt(elScale.value, 10) || 100 : 100;
+    elScaleVal.textContent = pct + '%';
+    document.documentElement.style.setProperty('--cc-board-scale', String(pct / 100));
+  }
+  elScale.addEventListener('input', () => { store.set(SCALE_KEY, elScale.value); applyBoardScale(); });
+
+  // ---- Colours ----
+  {
+    const box = $p('.cc-colours');
+    const custom = store.json('ccFocusColours', {});
+    for (const c of COLOURS) {
+      const lab = document.createElement('label');
+      const inp = document.createElement('input');
+      inp.type = 'color';
+      inp.value = custom[c.id] || c.def;
+      inp.dataset.colour = c.id;
+      inp.addEventListener('input', () => {
+        const cur = store.json('ccFocusColours', {});
+        cur[c.id] = inp.value;
+        store.setJson('ccFocusColours', cur);
+        applyColours();
+        refreshAll(true);
+      });
+      lab.append(document.createTextNode(c.label), inp);
+      box.appendChild(lab);
+    }
+    $p('.cc-reset-colours').addEventListener('click', () => {
+      store.setJson('ccFocusColours', {});
+      for (const inp of box.querySelectorAll('input')) inp.value = COLOURS.find(c => c.id === inp.dataset.colour).def;
+      applyColours();
+      refreshAll(true);
+    });
+  }
+
+  // ---- Settings export / import ----
+  $p('.cc-export').addEventListener('click', async () => {
+    const data = {};
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('ccFocus')) data[k] = localStorage.getItem(k);
+      }
+    } catch (e) { /* ignore */ }
+    const text = JSON.stringify(data);
+    $p('.cc-settings-text').value = text;
+    try { await navigator.clipboard.writeText(text); $p('.cc-export').textContent = 'Copied!'; }
+    catch (e) { $p('.cc-export').textContent = 'Exported (copy the text)'; }
+    setTimeout(() => { $p('.cc-export').textContent = 'Export'; }, 2000);
+  });
+  $p('.cc-import').addEventListener('click', () => {
+    try {
+      const data = JSON.parse($p('.cc-settings-text').value);
+      for (const [k, v] of Object.entries(data)) if (k.startsWith('ccFocus')) localStorage.setItem(k, String(v));
+      location.reload();
+    } catch (e) {
+      $p('.cc-import').textContent = 'Not valid settings';
+      setTimeout(() => { $p('.cc-import').textContent = 'Import'; }, 2000);
+    }
+  });
+
+  // ---- Mistake log ----
+  const MISTAKES_KEY = 'ccFocusMistakes';
+  function renderMistakes() {
+    const box = $p('.cc-mistakes');
+    const list = store.json(MISTAKES_KEY, []);
+    box.textContent = '';
+    if (!list.length) { box.innerHTML = '<div class="cc-hint-text">No mistakes logged yet.</div>'; return; }
+    for (const m of list.slice(-10).reverse()) {
+      const row = document.createElement('div');
+      row.className = 'cc-mistake';
+      const d = new Date(m.t);
+      const when = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + ' ' +
+                   d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+      row.innerHTML = `<span>${esc(when)}</span>
+        <a href="https://www.chess.com/analysis?fen=${encodeURIComponent(m.fen)}" target="_blank" rel="noopener">Analyse</a>
+        <a class="cc-copy-fen">Copy FEN</a>`;
+      row.querySelector('.cc-copy-fen').addEventListener('click', async ev => {
+        try { await navigator.clipboard.writeText(m.fen); ev.target.textContent = 'Copied'; } catch (e) { ev.target.textContent = m.fen; }
+      });
+      box.appendChild(row);
+    }
+    const more = document.createElement('div');
+    more.className = 'cc-hint-text';
+    more.textContent = `${list.length} logged in total (newest shown).`;
+    box.appendChild(more);
+  }
+  function logMistake(fen) {
+    if (!fen) return;
+    const list = store.json(MISTAKES_KEY, []);
+    if (list.length && list[list.length - 1].fen === fen) return;
+    list.push({ t: Date.now(), fen });
+    store.setJson(MISTAKES_KEY, list.slice(-100));
+    renderMistakes();
+  }
+  $p('.cc-clear-mistakes').addEventListener('click', () => { store.setJson(MISTAKES_KEY, []); renderMistakes(); });
+
+  /* =====================================================================
+   * Coach message, rating, timer, stats
+   * ===================================================================== */
+  const coachBubble = () => document.querySelector('#board-layout-sidebar .bot-speech-content-botMessage');
+  const coachLine = () => {
+    const t = document.querySelector('#board-layout-sidebar .coach-feedback-detail-text');
+    return t ? t.textContent.trim() : '';
+  };
+  function readRating() {
+    const el = document.querySelector('#board-layout-sidebar .user-rating-animated-rating');
+    if (!el) return null;
+    const n = parseInt(el.textContent.replace(/[^\d-]/g, ''), 10);
+    return isNaN(n) ? null : n;
+  }
+
+  // Session (reset each time focus mode is switched on, or with the button)
+  const session = { solved: 0, failed: 0, times: [], ratingStart: null, ratings: [] };
+  function startSession() {
+    session.solved = 0; session.failed = 0; session.times = [];
+    session.ratingStart = readRating();
+    session.ratings = session.ratingStart !== null ? [session.ratingStart] : [];
+  }
+  $p('.cc-reset-stats').addEventListener('click', () => { startSession(); updatePanel(); });
+
+  function drawSparkline() {
+    const pts = session.ratings;
+    if (pts.length < 2) { elSpark.innerHTML = ''; return; }
+    const lo = Math.min(...pts), hi = Math.max(...pts), span = Math.max(1, hi - lo);
+    const coords = pts.map((v, i) => `${(i / (pts.length - 1)) * 226 + 2},${34 - ((v - lo) / span) * 30}`).join(' ');
+    const up = pts[pts.length - 1] >= pts[0];
+    elSpark.innerHTML = `<polyline points="${coords}" fill="none" stroke="${up ? '#81b64c' : '#ef5350'}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+  }
+
+  function parseClock(s) {
+    const m = /(\d+):(\d{2})/.exec(s || '');
+    return m ? +m[1] * 60 + +m[2] : null;
+  }
+
+  function updatePanel() {
+    if (!isOn()) return;
+    const bubble = coachBubble();
+
+    // First line ("Black to move", "Solved", …) with a coloured square for the side to move
+    const detail = bubble && bubble.querySelector('.coach-feedback-detail-component');
+    const detailText = detail ? detail.textContent.trim() : '';
+    const colour = detail && detail.querySelector('.coach-feedback-detail-white-to-move') ? '#fff'
+                 : detail && detail.querySelector('.coach-feedback-detail-black-to-move') ? '#000' : null;
+    const lineKey = (colour || '') + '|' + detailText;
+    if (elToMove.dataset.key !== lineKey) {
+      elToMove.dataset.key = lineKey;
+      elToMove.textContent = '';
+      if (detailText) {
+        if (colour) {
+          const sw = document.createElement('span');
+          sw.className = 'cc-swatch';
+          sw.style.background = colour;
+          elToMove.append(sw);
+        }
+        elToMove.append(detailText);
+      }
+    }
+    let msg = '';
+    if (bubble) {
+      const copy = bubble.cloneNode(true);
+      copy.querySelectorAll('.coach-feedback-detail-component, svg, button').forEach(e => e.remove());
+      msg = copy.textContent.replace(/\s+/g, ' ').trim();
+    }
+    setText(elMsg, msg);
+
+    const rating = readRating();
+    setText(elRating, rating !== null ? 'Rating: ' + rating : '');
+    if (rating !== null) {
+      if (session.ratingStart === null) session.ratingStart = rating;
+      if (session.ratings[session.ratings.length - 1] !== rating) { session.ratings.push(rating); drawSparkline(); }
+    }
+
+    // Timer
+    if (featureOn('timer')) {
+      const t = document.querySelector('#board-layout-sidebar .timer-label-component, .timer-label-component');
+      const text = t ? t.textContent.trim() : '';
+      setText(elTimer, text ? 'Time: ' + text : '');
+      const limit = parseFloat(store.get(TIMER_KEY, '60'));
+      const secs = parseClock(text);
+      elTimer.classList.toggle('cc-over', !isNaN(limit) && limit > 0 && secs !== null && secs > limit);
+    }
+
+    // Session stats
+    if (featureOn('stats')) {
+      const total = session.solved + session.failed;
+      const acc = total ? Math.round((session.solved / total) * 100) + '%' : '–';
+      const avg = session.times.length ? Math.round(session.times.reduce((a, b) => a + b, 0) / session.times.length / 1000) + 's' : '–';
+      let delta = '';
+      if (rating !== null && session.ratingStart !== null) {
+        const d = rating - session.ratingStart;
+        delta = ` · ${d >= 0 ? '+' : ''}${d}`;
+      }
+      setText(elStats, total ? `Session: ${session.solved}/${total} (${acc}) · avg ${avg}${delta}` : `Session: no puzzles yet${delta}`);
+    }
+
+    // Aids countdown
+    if (aidsHidden()) setText(elAids, `Aids in ${Math.ceil((aidsHiddenUntil - Date.now()) / 1000)}s (press A to show)`);
+    else setText(elAids, '');
+
+    const disabled = !findNextButton();
+    if (elNext.disabled !== disabled) elNext.disabled = disabled;
+  }
+
+  /* =====================================================================
+   * Puzzle flow: solved, auto-next, new puzzle, mistakes, auto-retry
+   * ===================================================================== */
+  const findSidebarButton = re => [...document.querySelectorAll('#board-layout-sidebar button')].find(b =>
+    re.test(((b.getAttribute('aria-label') || '') + ' ' + b.textContent).trim()) && !b.disabled);
+  const findNextButton = () => findSidebarButton(/next puzzle/i);
+  function clickNext() { const b = findNextButton(); if (b) b.click(); return !!b; }
+  const isSolved = () => /^\s*solved\s*$/i.test(coachLine());
+
+  let wasSolved = false, autoNextTimer = null, countdownTimer = null;
+  function cancelAutoNext() {
+    clearTimeout(autoNextTimer); clearInterval(countdownTimer);
+    autoNextTimer = countdownTimer = null;
+    setText(elCountdown, '');
+  }
+  function startAutoNext() {
+    cancelAutoNext();
+    if (!autoNextEnabled()) return;
+    const delayMs = getDelaySeconds() * 1000;
+    const end = Date.now() + delayMs;
+    let ticked = false;
+    const tick = () => {
+      const left = Math.max(0, (end - Date.now()) / 1000);
+      setText(elCountdown, `Next puzzle in ${left.toFixed(1)}s`);
+      if (!ticked && left <= 1 && delayMs > 1000) { ticked = true; sound.tick(); }
+    };
+    tick();
+    countdownTimer = setInterval(tick, 100);
+    autoNextTimer = setTimeout(function tryNext(attempt = 0) {
+      if (!isOn() || !isSolved()) return cancelAutoNext();
+      if (clickNext()) return cancelAutoNext();
+      if (attempt < 40) autoNextTimer = setTimeout(() => tryNext(attempt + 1), 250);
+      else cancelAutoNext();
+    }, delayMs);
+  }
+
+  // Per-puzzle state
+  // snap / prevSnap: the last two positions where it was someone's turn to find a move (used for the mistake log)
+  const puzzle = { start: Date.now(), failed: false, snap: null, prevSnap: null, lastPos: new Map() };
+  const seenIncorrect = new WeakSet();
+
+  function onNewPuzzle() {
+    puzzle.start = Date.now();
+    puzzle.failed = false;
+    puzzle.snap = puzzle.prevSnap = null;
+    aidsHiddenUntil = featureOn('hideAids') && isPuzzlePage() ? Date.now() + aidsDelay() * 1000 : 0;
+    overlayKey = null;
+  }
+
+  function trackPuzzle(pos) {
+    if (!isPuzzlePage()) return;
+    // A big change in the position (more than a castling move) means a new puzzle was loaded
+    if (pos.size && posDiff(puzzle.lastPos, pos) > 4) onNewPuzzle();
+    puzzle.lastPos = pos;
+
+    // Remember the positions where it's our turn to find a move, for the mistake log
+    const board = getBoard();
+    const wrong = board && board.querySelector('.effect [id="incorrect"]');
+    const m = /^(white|black) to move$/i.exec(coachLine());
+    if (m && pos.size && !wrong) {
+      const key = posKey(pos);
+      if (!puzzle.snap || puzzle.snap.key !== key) {
+        puzzle.prevSnap = puzzle.snap;
+        puzzle.snap = { key, fen: toFen(pos, m[1][0].toLowerCase()) };
+      }
+    }
+
+    // Solved
+    const solved = isSolved();
+    if (solved && !wasSolved && isOn()) {
+      if (!puzzle.failed) { session.solved++; session.times.push(Date.now() - puzzle.start); }
+      sound.solved();
+      startAutoNext();
+    }
+    if (!solved && wasSolved) cancelAutoNext();
+    wasSolved = solved;
+
+    // Wrong move: chess.com shows an "incorrect" mark on the board
+    if (wrong && !seenIncorrect.has(wrong)) {
+      seenIncorrect.add(wrong);
+      if (isOn()) onMistake(board, pos);
+    }
+  }
+
+  function onMistake(board, pos) {
+    if (!puzzle.failed) {
+      puzzle.failed = true;
+      session.failed++;
+      // Log the position just before the wrong move (the board may already show the wrong move)
+      const now = posKey(pos);
+      const snap = puzzle.snap && puzzle.snap.key !== now ? puzzle.snap : puzzle.prevSnap || puzzle.snap;
+      if (featureOn('mistakes') && snap) logMistake(snap.fen);
+    }
+    sound.wrong();
+    if (featureOn('autoRetry')) {
+      const flash = document.createElement('div');
+      flash.className = 'cc-flash';
+      board.appendChild(flash);
+      setTimeout(() => flash.remove(), 800);
+      setTimeout(() => {
+        if (!isOn() || isSolved()) return;
+        const retry = findSidebarButton(/^retry$/i) || findSidebarButton(/retry/i);
+        if (retry) retry.click();
+      }, 1200);
+    }
+  }
+
+  /* =====================================================================
+   * Board toggles (left of the board). Each cycles Off -> Theirs -> All.
+   *   Theirs = about the opponent's pieces / king (your chances)
+   *   All    = your own pieces / king as well (their chances)
+   * ===================================================================== */
+  const sw = (css) => `<span style="${css}"></span>`;
+  const line = (colour, dashed) => sw(`height:4px;vertical-align:3px;background:${dashed
+    ? `repeating-linear-gradient(90deg,var(--cc-${colour}) 0 4px,transparent 4px 7px)` : `var(--cc-${colour})`}`);
+  const BOARD_TOGGLES = [
+    { id: 'attacked', label: 'Attacked pieces', store: 'ccFocusShowAttacks', legacyOn: 2, legend: `
+        <div class="cc-only-all">${sw('background:var(--cc-mine)')}Your piece is attacked</div>
+        <div>${sw('background:var(--cc-theirs)')}You attack their piece</div>` },
+    { id: 'undefended', label: 'Undefended pieces', store: 'ccFocusShowUndefended', legacyOn: 2, legend: `
+        <div class="cc-only-all">${sw('border:2px dashed var(--cc-mine)')}Your piece, undefended</div>
+        <div>${sw('border:2px dashed var(--cc-theirs)')}Their piece, undefended</div>` },
+    { id: 'pins', label: 'Pins', store: 'ccFocusShowPins', legacyOn: 2, legend: `
+        <div>${sw('background:repeating-linear-gradient(45deg,var(--cc-pin) 0 3px,transparent 3px 6px);border:1px solid var(--cc-pin)')}Pinned piece</div>
+        <div>${sw('background:var(--cc-pin);border-radius:50%')}Piece doing the pinning</div>
+        <div class="cc-only-theirs" style="color:#888">Only their pinned pieces</div>` },
+    { id: 'checks', label: 'Checks', store: 'ccFocusShowChecks', legacyOn: 1, legend: `
+        <div>${line('check')}Your moves that give check</div>
+        <div class="cc-only-all">${line('check', true)}Their moves that give check</div>` },
+    { id: 'forks', feature: 'forks', label: 'Forks', store: 'ccFocusShowForks', legend: `
+        <div>${line('fork')}Your forking moves</div>
+        <div class="cc-only-all">${line('fork', true)}Their forking moves</div>` },
+    { id: 'hanging', feature: 'hanging', label: 'Hanging pieces', store: 'ccFocusShowHanging', legend: `
+        <div>${sw('background:var(--cc-theirs);border-radius:50%')}Their piece can be won</div>
+        <div class="cc-only-all">${sw('background:var(--cc-mine);border-radius:50%')}Your piece can be won</div>` },
+    { id: 'captures', feature: 'captures', label: 'Captures', store: 'ccFocusShowCaptures', legend: `
+        <div>${line('capture')}Your captures</div>
+        <div class="cc-only-all">${line('capture', true)}Their captures</div>` },
+    { id: 'kingZone', feature: 'kingZone', label: 'King safety', store: 'ccFocusShowKingZone', legend: `
+        <div>${sw('background:color-mix(in srgb, var(--cc-danger) 60%, transparent)')}Square next to the king that's attacked</div>
+        <div>${sw('background:var(--cc-check);border-radius:50%')}King's escape square</div>
+        <div class="cc-only-theirs" style="color:#888">Their king only</div>` },
+    { id: 'skewers', feature: 'skewers', label: 'Skewers & discoveries', store: 'ccFocusShowSkewers', legend: `
+        <div>${sw('border:2px dotted var(--cc-skewer)')}Skewered piece</div>
+        <div>${sw('background:var(--cc-skewer);border-radius:50%')}Piece doing the skewer</div>
+        <div>${sw('background:var(--cc-skewer);border-radius:50%;outline:1px solid #fff')}D = move it for a discovered attack</div>
+        <div class="cc-only-theirs" style="color:#888">Only your chances</div>` },
+    { id: 'heatmap', feature: 'heatmap', label: 'Square control', store: 'ccFocusShowHeatmap', states: ['Off', 'On'], legend: `
+        <div>${sw('background:color-mix(in srgb, var(--cc-check) 45%, transparent)')}You control it</div>
+        <div>${sw('background:color-mix(in srgb, var(--cc-danger) 45%, transparent)')}They control it</div>` },
+    { id: 'trapped', feature: 'trapped', label: 'Trapped pieces', store: 'ccFocusShowTrapped', legend: `
+        <div>${sw('background:repeating-linear-gradient(45deg,#333 0 2px,transparent 2px 5px);border:1px solid #333')}Piece with no safe square</div>
+        <div class="cc-only-theirs" style="color:#888">Their pieces only</div>` },
+  ];
+  const show = {};
+
+  const attackCtrl = document.createElement('div');
+  attackCtrl.id = 'cc-attack-ctrl';
+  for (const t of BOARD_TOGGLES) {
+    const states = t.states || ['Off', 'Theirs', 'All'];
+    const saved = store.get(t.store), migrated = !!store.get(t.store + 'V2');
+    show[t.id] = saved === null ? 0
+               : (saved === '1' && !migrated && t.legacyOn) ? t.legacyOn
+               : Math.min(states.length - 1, Math.max(0, parseInt(saved, 10) || 0));
+    const b = document.createElement('button');
+    b.className = 'cc-toggle';
+    b.type = 'button';
+    const legend = document.createElement('div');
+    legend.className = 'cc-legend';
+    legend.innerHTML = t.legend;
+    t.button = b; t.legendEl = legend;
+    t.sync = () => {
+      b.setAttribute('aria-pressed', String(show[t.id] > 0));
+      b.textContent = `${t.label}: ${states[show[t.id]]}`;
+      legend.querySelectorAll('.cc-only-all').forEach(el => { el.style.display = show[t.id] === 1 && states.length > 2 ? 'none' : ''; });
+      legend.querySelectorAll('.cc-only-theirs').forEach(el => { el.style.display = show[t.id] === 1 ? '' : 'none'; });
+    };
+    t.cycle = () => {
+      show[t.id] = (show[t.id] + 1) % states.length;
+      store.set(t.store, show[t.id]);
+      store.set(t.store + 'V2', '1');
+      t.sync();
+      refreshAll(true);
+    };
+    t.sync();
+    b.addEventListener('click', t.cycle);
+    attackCtrl.append(b, legend);
+  }
+  function placeAttackCtrl() {
+    const main = document.querySelector('#board-layout-main');
+    if (main && attackCtrl.parentElement !== main) main.appendChild(attackCtrl);
+  }
+
+  /* =====================================================================
+   * Drawing the overlays
+   * ===================================================================== */
+  let overlayKey = null, lastInputKey = null;
+
+  function drawArrows(layer, arrows, flipped) {
+    if (!arrows.length) return;
     const NS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('class', 'cc-checks-svg');
+    svg.setAttribute('class', 'cc-arrows-svg');
     svg.setAttribute('viewBox', '0 0 8 8');
-    svg.innerHTML = `<defs><marker id="${headId}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3" markerHeight="3" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="${colour}"/></marker></defs>`;
-    // Centre of a square in board coordinates (0..8), respecting which way the board is turned
+    const colours = [...new Set(arrows.map(a => a.colour))];
+    svg.innerHTML = '<defs>' + colours.map((c, i) =>
+      `<marker id="cc-head-${i}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3" markerHeight="3" orient="auto-start-reverse">
+         <path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`).join('') + '</defs>';
     const centre = sq => {
       const f = +sq[0], r = +sq[1];
       return flipped ? [8 - f + 0.5, r - 1 + 0.5] : [f - 1 + 0.5, 8 - r + 0.5];
     };
-    for (const c of checks) {
-      const [x1, y1] = centre(c.from), [x2, y2] = centre(c.to);
-      const len = Math.hypot(x2 - x1, y2 - y1);
-      const shorten = 0.3 / len;   // stop just short of the square's centre so the head sits on the square
-      const line = document.createElementNS(NS, 'line');
-      line.setAttribute('x1', x1); line.setAttribute('y1', y1);
-      line.setAttribute('x2', x2 - (x2 - x1) * shorten); line.setAttribute('y2', y2 - (y2 - y1) * shorten);
-      line.setAttribute('stroke', colour);
-      line.setAttribute('stroke-width', '0.16');
-      line.setAttribute('stroke-linecap', 'round');
-      line.setAttribute('marker-end', `url(#${headId})`);
-      svg.appendChild(line);
+    for (const a of arrows) {
+      const [x1, y1] = centre(a.from), [x2, y2] = centre(a.to);
+      const shorten = 0.3 / Math.hypot(x2 - x1, y2 - y1);
+      const l = document.createElementNS(NS, 'line');
+      l.setAttribute('x1', x1); l.setAttribute('y1', y1);
+      l.setAttribute('x2', x2 - (x2 - x1) * shorten); l.setAttribute('y2', y2 - (y2 - y1) * shorten);
+      l.setAttribute('stroke', a.colour);
+      l.setAttribute('stroke-width', '0.15');
+      l.setAttribute('stroke-linecap', 'round');
+      l.setAttribute('opacity', '0.9');
+      if (a.dashed) l.setAttribute('stroke-dasharray', '0.25 0.18');
+      l.setAttribute('marker-end', `url(#cc-head-${colours.indexOf(a.colour)})`);
+      svg.appendChild(l);
     }
     layer.appendChild(svg);
   }
 
-  function updateAttacks() {
-    const board = document.querySelector('#board-primary');
+  function updateAttacks(force = false) {
+    const board = getBoard();
     if (!board) return;
     let layer = board.querySelector(':scope > .cc-attack-layer');
-    const anyOn = TOGGLES.some(t => show[t.id]);
+    const anyOn = BOARD_TOGGLES.some(t => show[t.id] && (!t.feature || featureOn(t.feature)));
 
-    if (!anyOn || !isOn()) {
+    if (!anyOn || !isOn() || aidsHidden()) {
       if (layer) layer.remove();
-      overlayKey = null;
+      overlayKey = null; lastInputKey = null;
       return;
     }
 
     const pos = readBoard(board);
-    // The side at the bottom of the board is the one solving the puzzle
-    const me = board.classList.contains('flipped') ? 'b' : 'w';
+    const flipped = board.classList.contains('flipped');
+    const me = flipped ? 'b' : 'w', them = other(me);
 
-    // How many white / black pieces cover each square
-    const cover = new Map();
+    // Skip the (fairly heavy) analysis if nothing relevant changed
+    const inputKey = posKey(pos) + '|' + flipped + '|' + JSON.stringify(show) + '|' + JSON.stringify(features) + '|' +
+                     (store.get('ccFocusColours') || '');
+    if (!force && inputKey === lastInputKey && layer) return;
+    lastInputKey = inputKey;
+
+    const cover = coverage(pos);
+    const marks = [];          // [square, classes, extra attributes]
+    const arrows = [];         // { from, to, colour, dashed }
+    const both = id => show[id] === 2;
+    const sideOf = p => (p.colour === me ? 'cc-mine' : 'cc-theirs');
+
     for (const [sq, piece] of pos) {
-      for (const t of attacksFrom(pos, +sq[0], +sq[1], piece)) {
-        const c = cover.get(t) || { w: 0, b: 0 };
-        c[piece.colour]++;
-        cover.set(t, c);
+      const c = coverAt(cover, sq);
+      const enemy = other(piece.colour);
+      if (show.attacked && c[enemy].length && (both('attacked') || piece.colour !== me)) marks.push([sq, `cc-attacked ${sideOf(piece)}`]);
+      if (show.undefended && piece.type !== 'k' && !c[piece.colour].length && (both('undefended') || piece.colour !== me))
+        marks.push([sq, `cc-undefended ${sideOf(piece)}`]);
+    }
+    if (show.pins) {
+      const { pinned, pinners } = findPins(pos, show.pins === 1 ? me : null);
+      for (const sq of pinned) marks.push([sq, 'cc-pinned']);
+      for (const sq of pinners) marks.push([sq, 'cc-pinner cc-dot']);
+    }
+    const addMoves = (moves, colour, dashed) => { for (const m of moves) arrows.push({ from: m.from, to: m.to, colour, dashed }); };
+    if (show.checks) {
+      addMoves(findChecks(pos, me), colourVar('check'), false);
+      if (both('checks')) addMoves(findChecks(pos, them), colourVar('check'), true);
+    }
+    if (featureOn('forks') && show.forks) {
+      addMoves(findForks(pos, me), colourVar('fork'), false);
+      if (both('forks')) addMoves(findForks(pos, them), colourVar('fork'), true);
+    }
+    if (featureOn('captures') && show.captures) {
+      addMoves(findCaptures(pos, me), colourVar('capture'), false);
+      if (both('captures')) addMoves(findCaptures(pos, them), colourVar('capture'), true);
+    }
+    if (featureOn('hanging') && show.hanging) {
+      for (const sq of findHanging(pos, cover)) {
+        const p = pos.get(sq);
+        if (both('hanging') || p.colour !== me) marks.push([sq, `cc-hanging cc-badge ${sideOf(p)}`, { 'data-badge': '!' }]);
+      }
+    }
+    if (featureOn('kingZone') && show.kingZone) {
+      for (const colour of both('kingZone') ? [them, me] : [them]) {
+        const z = kingZone(pos, colour);
+        for (const sq of z.attacked) marks.push([sq, 'cc-kz-attacked']);
+        for (const sq of z.escapes) marks.push([sq, 'cc-kz-escape']);
+      }
+    }
+    if (featureOn('skewers') && show.skewers) {
+      for (const side of both('skewers') ? [me, them] : [me]) {
+        const r = findSkewersAndDiscoveries(pos, side);
+        for (const sq of r.skewered) marks.push([sq, 'cc-skewered']);
+        for (const sq of r.skewerers) marks.push([sq, 'cc-skewerer cc-dot']);
+        for (const sq of r.discoverers) marks.push([sq, 'cc-discoverer cc-badge', { 'data-badge': 'D' }]);
+      }
+    }
+    if (featureOn('trapped') && show.trapped) {
+      for (const side of both('trapped') ? [them, me] : [them]) for (const sq of findTrapped(pos, side)) marks.push([sq, 'cc-trapped']);
+    }
+    if (featureOn('heatmap') && show.heatmap) {
+      for (let f = 1; f <= 8; f++) for (let r = 1; r <= 8; r++) {
+        const sq = `${f}${r}`;
+        const c = coverAt(cover, sq);
+        const net = c[me].length - c[them].length;
+        if (!net) continue;
+        const pct = Math.min(50, 14 * Math.abs(net));
+        marks.push([sq, 'cc-heat', { style: `background: color-mix(in srgb, var(--cc-${net > 0 ? 'check' : 'danger'}) ${pct}%, transparent)` }]);
       }
     }
 
-    const marks = [];   // [square, class]
-    for (const [sq, piece] of pos) {
-      const c = cover.get(sq) || { w: 0, b: 0 };
-      const enemy = piece.colour === 'w' ? 'b' : 'w';
-      const side = piece.colour === me ? 'cc-mine' : 'cc-theirs';
-      // Attacked: 1 = only their pieces (that you attack), 2 = all pieces
-      if (show.attacked && c[enemy] > 0 && (show.attacked === 2 || piece.colour !== me)) marks.push([sq, `cc-attacked ${side}`]);
-      // Undefended: 1 = only their pieces, 2 = all pieces
-      if (show.undefended && piece.type !== 'k' && c[piece.colour] === 0 && (show.undefended === 2 || piece.colour !== me))
-        marks.push([sq, `cc-undefended ${side}`]);
-    }
-    if (show.pins) {
-      // Pins: 1 = only their pieces pinned (by you), 2 = pins on both sides
-      const { pinned, pinners } = findPins(pos, show.pins === 1 ? me : null);
-      for (const sq of pinned) marks.push([sq, 'cc-pinned']);
-      for (const sq of pinners) marks.push([sq, 'cc-pinner']);
-    }
-
-    // Checks: 1 = your checking moves, 2 = also the opponent's checking moves
-    const them = me === 'w' ? 'b' : 'w';
-    const checks = show.checks ? findChecks(pos, me) : [];
-    const theirChecks = show.checks === 2 ? findChecks(pos, them) : [];
-    const flipped = board.classList.contains('flipped');
-
-    const key = me + '|' + marks.map(m => m.join(':')).sort().join(',') + '|' + checks.map(c => c.from + c.to).join(',') + '|' + theirChecks.map(c => c.from + c.to).join(',');
+    const key = JSON.stringify([marks, arrows, flipped]);
     if (key === overlayKey && layer) return;
     overlayKey = key;
 
@@ -631,26 +1284,25 @@
       board.appendChild(layer);
     }
     layer.textContent = '';
-    for (const [sq, cls] of marks) {
+    // Heatmap first so it sits underneath the other markers
+    marks.sort((a, b) => (a[1] === 'cc-heat' ? -1 : 0) - (b[1] === 'cc-heat' ? -1 : 0));
+    for (const [sq, cls, attrs] of marks) {
       const d = document.createElement('div');
       d.className = `cc-mark square-${sq} ${cls}`;
+      if (attrs) for (const [k, v] of Object.entries(attrs)) d.setAttribute(k, v);
       layer.appendChild(d);
     }
-    if (theirChecks.length) drawCheckArrows(layer, theirChecks, flipped, ORANGE, 'cc-check-head-theirs');
-    if (checks.length) drawCheckArrows(layer, checks, flipped, GREEN, 'cc-check-head');
+    drawArrows(layer, arrows, flipped);
   }
 
-  // ---- Square rule: right-click a pawn to draw its "square" ----
-  // The square runs from the pawn to its promotion square and is as wide as it is tall, drawn toward the
-  // enemy king. If the defending king can step inside it, it catches the pawn. A pawn on its starting
-  // rank counts as one rank further on, because it can move two squares.
+  /* =====================================================================
+   * Square rule (right-click a pawn)
+   * ===================================================================== */
   const SQRULE_KEY = 'ccFocusSquareRule';
-  const elSqToggle = panel.querySelector('.cc-sqrule-toggle');
-  let sqRuleOn = false;
-  try { sqRuleOn = localStorage.getItem(SQRULE_KEY) === '1'; } catch (e) { /* ignore */ }
-  const sqRulePawns = new Set();   // squares ("fr") of pawns that currently show their square
+  const elSqToggle = $p('.cc-sqrule-toggle');
+  let sqRuleOn = store.get(SQRULE_KEY) === '1';
+  const sqRulePawns = new Set();
   let sqRuleKey = null;
-
   function syncSqToggle() {
     elSqToggle.setAttribute('aria-pressed', String(sqRuleOn));
     elSqToggle.textContent = 'Square rule: ' + (sqRuleOn ? 'On' : 'Off');
@@ -658,37 +1310,27 @@
   syncSqToggle();
   elSqToggle.addEventListener('click', () => {
     sqRuleOn = !sqRuleOn;
-    try { localStorage.setItem(SQRULE_KEY, sqRuleOn ? '1' : '0'); } catch (e) { /* ignore */ }
+    store.set(SQRULE_KEY, sqRuleOn ? '1' : '0');
     if (!sqRuleOn) sqRulePawns.clear();
     syncSqToggle();
     sqRuleKey = null;
     updateSquareRule();
   });
 
-  // Which square ("fr") is under the mouse, respecting which way the board is turned
-  function squareAtPoint(board, clientX, clientY) {
+  function squareAtPoint(board, x, y) {
     const rect = board.getBoundingClientRect();
-    const col = Math.floor((clientX - rect.left) / rect.width * 8);
-    const row = Math.floor((clientY - rect.top) / rect.height * 8);
+    const col = Math.floor((x - rect.left) / rect.width * 8), row = Math.floor((y - rect.top) / rect.height * 8);
     if (col < 0 || col > 7 || row < 0 || row > 7) return null;
     const flipped = board.classList.contains('flipped');
-    const f = flipped ? 8 - col : col + 1;
-    const r = flipped ? row + 1 : 8 - row;
-    return `${f}${r}`;
+    return `${flipped ? 8 - col : col + 1}${flipped ? row + 1 : 8 - row}`;
   }
-
-  function pawnAt(board, sq) {
-    const p = readBoard(board).get(sq);
-    return p && p.type === 'p' ? p : null;
-  }
-
-  // Take over right-clicks on pawns only (capture phase, before chess.com's own handlers)
   function rightClickTarget(e) {
     if (!sqRuleOn || !isOn() || e.button !== 2) return null;
-    const board = document.querySelector('#board-primary');
+    const board = getBoard();
     if (!board || !board.contains(e.target)) return null;
     const sq = squareAtPoint(board, e.clientX, e.clientY);
-    return sq && pawnAt(board, sq) ? sq : null;
+    const p = sq && readBoard(board).get(sq);
+    return p && p.type === 'p' ? sq : null;
   }
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
     window.addEventListener(type, e => {
@@ -704,111 +1346,127 @@
   }
   window.addEventListener('contextmenu', e => {
     if (!sqRuleOn || !isOn()) return;
-    const board = document.querySelector('#board-primary');
-    if (board && board.contains(e.target)) { e.preventDefault(); }
+    const board = getBoard();
+    if (board && board.contains(e.target)) e.preventDefault();
   }, true);
 
-  // Box covering files f1..f2 and ranks r1..r2 (inclusive), as percentages of the board
   function boxStyle(f1, f2, r1, r2, flipped) {
-    const left = flipped ? 8 - f2 : f1 - 1;
-    const top = flipped ? r1 - 1 : 8 - r2;
+    const left = flipped ? 8 - f2 : f1 - 1, top = flipped ? r1 - 1 : 8 - r2;
     return `left:${left * 12.5}%;top:${top * 12.5}%;width:${(f2 - f1 + 1) * 12.5}%;height:${(r2 - r1 + 1) * 12.5}%`;
   }
-
   function updateSquareRule() {
-    const board = document.querySelector('#board-primary');
+    const board = getBoard();
     if (!board) return;
     let layer = board.querySelector(':scope > .cc-square-layer');
     const pos = readBoard(board);
-
-    // Forget pawns that have moved, been captured, or belong to an old puzzle
-    for (const sq of [...sqRulePawns]) {
-      const p = pos.get(sq);
-      if (!p || p.type !== 'p') sqRulePawns.delete(sq);
-    }
-
+    for (const sq of [...sqRulePawns]) { const p = pos.get(sq); if (!p || p.type !== 'p') sqRulePawns.delete(sq); }
     if (!sqRuleOn || !isOn() || sqRulePawns.size === 0) {
       if (layer) layer.remove();
       sqRuleKey = null;
       return;
     }
-
     const flipped = board.classList.contains('flipped');
     const boxes = [];
     for (const sq of sqRulePawns) {
       const pawn = pos.get(sq);
-      const f = +sq[0];
-      const white = pawn.colour === 'w';
+      const f = +sq[0], white = pawn.colour === 'w';
       let r = +sq[1];
-      if (white && r === 2) r = 3;          // double step
+      if (white && r === 2) r = 3;
       if (!white && r === 7) r = 6;
-      const promoRank = white ? 8 : 1;
-      const size = Math.abs(promoRank - r) + 1;   // squares from pawn to promotion square, inclusive
-
-      // Draw toward the enemy king (or toward the centre if there's no king on the board)
+      const promo = white ? 8 : 1;
+      const size = Math.abs(promo - r) + 1;
       let kingFile = null;
-      for (const [ksq, p] of pos) if (p.type === 'k' && p.colour !== pawn.colour) kingFile = +ksq[0];
+      for (const [ks, p] of pos) if (p.type === 'k' && p.colour !== pawn.colour) kingFile = +ks[0];
       const goRight = kingFile !== null ? kingFile >= f : f <= 4;
-      const f1 = goRight ? f : Math.max(1, f - size + 1);
-      const f2 = goRight ? Math.min(8, f + size - 1) : f;
-      const r1 = Math.min(r, promoRank), r2 = Math.max(r, promoRank);
-      boxes.push(boxStyle(f1, f2, r1, r2, flipped));
-      boxes.push('promo:' + boxStyle(f, f, promoRank, promoRank, flipped));   // mark the promotion square
+      const f1 = goRight ? f : Math.max(1, f - size + 1), f2 = goRight ? Math.min(8, f + size - 1) : f;
+      boxes.push(boxStyle(f1, f2, Math.min(r, promo), Math.max(r, promo), flipped));
+      boxes.push('promo:' + boxStyle(f, f, promo, promo, flipped));
     }
-
     const key = boxes.join('|');
     if (key === sqRuleKey && layer) return;
     sqRuleKey = key;
-
-    if (!layer) {
-      layer = document.createElement('div');
-      layer.className = 'cc-square-layer';
-      board.appendChild(layer);
-    }
+    if (!layer) { layer = document.createElement('div'); layer.className = 'cc-square-layer'; board.appendChild(layer); }
     layer.textContent = '';
     for (const b of boxes) {
       const d = document.createElement('div');
-      const promo = b.startsWith('promo:');
-      d.className = 'cc-square-rule' + (promo ? ' cc-promo-mark' : '');
-      d.setAttribute('style', promo ? b.slice(6) : b);
+      const promoBox = b.startsWith('promo:');
+      d.className = 'cc-square-rule' + (promoBox ? ' cc-promo-mark' : '');
+      d.setAttribute('style', promoBox ? b.slice(6) : b);
       layer.appendChild(d);
     }
   }
 
-  new MutationObserver(() => { checkSolved(); updatePanel(); updateAttacks(); updateSquareRule(); })
-    .observe(document.body, { childList: true, subtree: true, characterData: true });
+  /* =====================================================================
+   * Keyboard shortcuts
+   * ===================================================================== */
+  window.addEventListener('keydown', e => {
+    if (!featureOn('shortcuts') || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    const k = e.key.toLowerCase();
+    let handled = true;
+    if (k === 'f' && focusAllowed()) toggleFocus();
+    else if (!isOn()) handled = false;
+    else if (k === 'n') { cancelAutoNext(); clickNext(); }
+    else if (k === 'h') { const b = findSidebarButton(/^hint$/i) || findSidebarButton(/hint/i); if (b) b.click(); }
+    else if (k === 'r') { const b = findSidebarButton(/^retry$/i) || findSidebarButton(/retry/i); if (b) b.click(); }
+    else if (k === 'a') showAidsNow();
+    else if (/^[0-9]$/.test(k)) {
+      const visible = BOARD_TOGGLES.filter(t2 => !t2.feature || featureOn(t2.feature));
+      const idx = k === '0' ? 9 : parseInt(k, 10) - 1;
+      if (visible[idx]) visible[idx].cycle(); else handled = false;
+    } else handled = false;
+    if (handled) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
 
-  // ---- Auto-press "Solve Puzzles" on the /puzzles landing page ----
-  // Pressed once each time you arrive on the page.
+  /* =====================================================================
+   * Auto-press "Solve Puzzles" on the /puzzles landing page
+   * ===================================================================== */
   let solvePressedForVisit = false;
   function autoSolvePuzzles() {
-    const onLanding = /^\/puzzles\/?$/.test(location.pathname);
-    if (!onLanding) { solvePressedForVisit = false; return; }
+    if (!/^\/puzzles\/?$/.test(path())) { solvePressedForVisit = false; return; }
     if (solvePressedForVisit) return;
-    const solve = [...document.querySelectorAll('button, a')].find(b =>
-      /^solve puzzles$/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()) && !b.disabled);
-    if (solve) {
-      solvePressedForVisit = true;
-      solve.click();
-    }
+    const b = [...document.querySelectorAll('button, a')].find(x =>
+      /^solve puzzles$/i.test((x.getAttribute('aria-label') || x.textContent || '').trim()) && !x.disabled);
+    if (b) { solvePressedForVisit = true; b.click(); }
   }
-  new MutationObserver(autoSolvePuzzles).observe(document.body, { childList: true, subtree: true });
 
-  // chess.com changes pages without full reloads, so keep checking whether we're on a puzzles page
-  function update() {
+  /* =====================================================================
+   * Main loop
+   * ===================================================================== */
+  let rafPending = false;
+  function refreshAll(force = false) {
+    if (force) { overlayKey = null; lastInputKey = null; sqRuleKey = null; }
     autoSolvePuzzles();
-    const onPuzzles = location.pathname.startsWith('/puzzles');
-    if (onPuzzles && !btn.isConnected) {
-      document.body.append(btn, panel);
-    } else if (!onPuzzles && btn.isConnected) {
+    const board = getBoard();
+    trackPuzzle(readBoard(board));
+    updatePanel();
+    updateAttacks(force);
+    updateSquareRule();
+  }
+  function schedule() {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => { rafPending = false; refreshAll(); });
+  }
+  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, characterData: true });
+
+  // Keep our elements on the page (chess.com changes pages without full reloads)
+  let wasHidingAids = false;
+  function update() {
+    if (focusAllowed()) {
+      if (!btn.isConnected) document.body.append(btn, panel);
+      placeAttackCtrl();
+    } else if (btn.isConnected) {
       if (isOn()) setFocus(false);
       if (document.fullscreenElement) document.exitFullscreen();
-      btn.remove();
-      panel.remove();
-      attackCtrl.remove();
+      btn.remove(); panel.remove(); attackCtrl.remove();
     }
-    if (onPuzzles) placeAttackCtrl();
+    // Aids just became visible again: redraw
+    const hiding = aidsHidden();
+    if (wasHidingAids && !hiding) refreshAll(true);
+    wasHidingAids = hiding;
   }
-  update();
-  setInterval(update, 1000);
+  applyFeatures();
+  setInterval(() => { update(); if (isOn()) updatePanel(); }, 500);
 })();
