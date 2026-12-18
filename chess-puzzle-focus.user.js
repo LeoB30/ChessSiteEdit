@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      2.5
+// @version      2.6
 // @description  Focus mode for chess.com puzzles: fullscreen board, info panel, auto-next, tactical overlays (attacks, undefended, pins, checks, forks, hanging pieces, captures, king safety, skewers/discoveries, square control, trapped pieces), square rule, training tools (hide aids, shortcuts, auto-retry, session stats, rating graph, timer, mistake log) and comfort options. Optional features are switched on in the hover menu.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -1300,11 +1300,13 @@
     layer.appendChild(svg);
   }
 
-  // "Checkmate puzzles: only king aids": the coach message mentions checkmate (or "attack my king")
+  // "Checkmate puzzles: only king aids": the coach message mentions checkmate in any form
+  // (checkmate, checkmating, mate, mating, "mate in 2") or says "attack my king". "Material" doesn't count.
+  const MATE_WORDS = /checkmat|\bmat(?:e|es|ed|ing)\b|attack my king/i;
   function mateMode() {
     if (!featureOn('mateFocus')) return false;
     const bubble = coachBubble();
-    return !!bubble && /checkmate|attack my king/i.test(bubble.textContent);
+    return !!bubble && MATE_WORDS.test(bubble.textContent);
   }
 
   // '"Win a …" puzzles': the coach message asks you to win a particular piece, e.g. "Find a way to win a bishop."
