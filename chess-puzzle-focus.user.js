@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      1.12
+// @version      1.13
 // @description  Adds a button (bottom left) on chess.com puzzle pages that goes fullscreen and hides everything except the board, with a small info panel (coach message + rating). Automatically goes to the next puzzle a set number of seconds after it's solved. Hover the panel for a manual Next button and the delay setting.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -339,18 +339,23 @@
   // ---- Board analysis overlays: attacked pieces, undefended pieces, pins ----
   const ORANGE = 'rgba(255,152,0,.95)', BLUE = 'rgba(66,165,245,.9)', PURPLE = '#ab47bc', GREEN = 'rgba(76,175,80,.9)';
   const TOGGLES = [
-    // Cycles Off -> Theirs (only their pieces you attack) -> All (yours and theirs)
-    { id: 'attacked', label: 'Attacked pieces', store: 'ccFocusShowAttacks', states: ['Off', 'Theirs', 'All'], legend: `
+    // Every toggle cycles Off -> Theirs -> All.
+    //   Theirs = only what concerns the opponent's pieces / king (good news for you)
+    //   All    = the same for your own pieces / king too
+    // legacyOn: which state an old "on" setting (stored as '1' before v1.12) should become
+    { id: 'attacked', label: 'Attacked pieces', store: 'ccFocusShowAttacks', legacyOn: 2, legend: `
         <div class="cc-only-all"><span style="background:${ORANGE}"></span>Your piece is attacked</div>
         <div><span style="background:${BLUE}"></span>You attack their piece</div>` },
-    { id: 'undefended', label: 'Undefended pieces', store: 'ccFocusShowUndefended', legend: `
-        <div><span style="border:2px dashed ${ORANGE}"></span>Your piece, undefended</div>
+    { id: 'undefended', label: 'Undefended pieces', store: 'ccFocusShowUndefended', legacyOn: 2, legend: `
+        <div class="cc-only-all"><span style="border:2px dashed ${ORANGE}"></span>Your piece, undefended</div>
         <div><span style="border:2px dashed ${BLUE}"></span>Their piece, undefended</div>` },
-    { id: 'pins', label: 'Pins', store: 'ccFocusShowPins', legend: `
+    { id: 'pins', label: 'Pins', store: 'ccFocusShowPins', legacyOn: 2, legend: `
         <div><span style="background:repeating-linear-gradient(45deg,${PURPLE} 0 3px,transparent 3px 6px);border:1px solid ${PURPLE}"></span>Pinned piece</div>
-        <div><span style="background:${PURPLE};border-radius:50%"></span>Piece doing the pinning</div>` },
-    { id: 'checks', label: 'Checks', store: 'ccFocusShowChecks', legend: `
-        <div><span style="background:linear-gradient(90deg,transparent 0 10%,${GREEN} 10% 90%,transparent 90%);height:4px;vertical-align:3px"></span>Your moves that give check</div>` },
+        <div><span style="background:${PURPLE};border-radius:50%"></span>Piece doing the pinning</div>
+        <div class="cc-only-theirs" style="color:#888">Only their pinned pieces</div>` },
+    { id: 'checks', label: 'Checks', store: 'ccFocusShowChecks', legacyOn: 1, legend: `
+        <div><span style="background:linear-gradient(90deg,transparent 0 10%,${GREEN} 10% 90%,transparent 90%);height:4px;vertical-align:3px"></span>Your moves that give check</div>
+        <div class="cc-only-all"><span style="background:linear-gradient(90deg,transparent 0 10%,${ORANGE} 10% 90%,transparent 90%);height:4px;vertical-align:3px"></span>Their moves that give check</div>` },
   ];
   const show = {};
 
@@ -358,13 +363,12 @@
   attackCtrl.id = 'cc-attack-ctrl';
   for (const t of TOGGLES) {
     // show[id] is a state number: 0 = off; 1 = on (or the 2nd state of a multi-state toggle); 2 = 3rd state, ...
-    const states = t.states || ['Off', 'On'];
-    let saved = null;
-    try { saved = localStorage.getItem(t.store); } catch (e) { /* ignore */ }
-    // Older versions stored '1' for "on": for multi-state toggles that meant everything was shown (the last state)
+    const states = ['Off', 'Theirs', 'All'];
+    let saved = null, migrated = false;
+    try { saved = localStorage.getItem(t.store); migrated = !!localStorage.getItem(t.store + 'V2'); } catch (e) { /* ignore */ }
     show[t.id] = saved === null ? 0
-               : (t.states && saved === '1' && !localStorage.getItem(t.store + 'V2')) ? states.length - 1
-               : Math.min(states.length - 1, Math.max(0, parseInt(saved, 10) || 0));
+               : (saved === '1' && !migrated) ? t.legacyOn            // setting saved by an older version
+               : Math.min(2, Math.max(0, parseInt(saved, 10) || 0));
     const b = document.createElement('button');
     b.className = 'cc-toggle';
     b.type = 'button';
@@ -376,13 +380,14 @@
       b.textContent = `${t.label}: ${states[show[t.id]]}`;
       // In "Theirs" mode only the "their piece" line of the key applies
       legend.querySelectorAll('.cc-only-all').forEach(el => { el.style.display = show[t.id] === 1 ? 'none' : ''; });
+      legend.querySelectorAll('.cc-only-theirs').forEach(el => { el.style.display = show[t.id] === 1 ? '' : 'none'; });
     };
     sync();
     b.addEventListener('click', () => {
       show[t.id] = (show[t.id] + 1) % states.length;
       try {
         localStorage.setItem(t.store, String(show[t.id]));
-        if (t.states) localStorage.setItem(t.store + 'V2', '1');
+        localStorage.setItem(t.store + 'V2', '1');
       } catch (e) { /* ignore */ }
       sync();
       overlayKey = null;
@@ -445,9 +450,11 @@
   }
 
   // Pins: a bishop/rook/queen looks through an enemy piece at a more valuable enemy piece (or the king) behind it
-  function findPins(pos) {
+  // onlyBy: if given ('w' or 'b'), only pins made by that side's pieces
+  function findPins(pos, onlyBy = null) {
     const pinned = new Set(), pinners = new Set();
     for (const [sq, attacker] of pos) {
+      if (onlyBy && attacker.colour !== onlyBy) continue;
       const f = +sq[0], r = +sq[1];
       for (const [dx, dy] of slideDirs(attacker.type)) {
         let x = f + dx, y = r + dy, first = null;
@@ -536,13 +543,13 @@
     return checks.filter(c => { const k = c.from + c.to; if (seen.has(k)) return false; seen.add(k); return true; });
   }
 
-  function drawCheckArrows(layer, checks, flipped) {
+  function drawCheckArrows(layer, checks, flipped, colour, headId) {
     const NS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('class', 'cc-checks-svg');
     svg.setAttribute('viewBox', '0 0 8 8');
-    svg.innerHTML = `<defs><marker id="cc-check-head" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3" markerHeight="3" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="${GREEN}"/></marker></defs>`;
+    svg.innerHTML = `<defs><marker id="${headId}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3" markerHeight="3" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="${colour}"/></marker></defs>`;
     // Centre of a square in board coordinates (0..8), respecting which way the board is turned
     const centre = sq => {
       const f = +sq[0], r = +sq[1];
@@ -555,10 +562,10 @@
       const line = document.createElementNS(NS, 'line');
       line.setAttribute('x1', x1); line.setAttribute('y1', y1);
       line.setAttribute('x2', x2 - (x2 - x1) * shorten); line.setAttribute('y2', y2 - (y2 - y1) * shorten);
-      line.setAttribute('stroke', GREEN);
+      line.setAttribute('stroke', colour);
       line.setAttribute('stroke-width', '0.16');
       line.setAttribute('stroke-linecap', 'round');
-      line.setAttribute('marker-end', 'url(#cc-check-head)');
+      line.setAttribute('marker-end', `url(#${headId})`);
       svg.appendChild(line);
     }
     layer.appendChild(svg);
@@ -597,18 +604,24 @@
       const side = piece.colour === me ? 'cc-mine' : 'cc-theirs';
       // Attacked: 1 = only their pieces (that you attack), 2 = all pieces
       if (show.attacked && c[enemy] > 0 && (show.attacked === 2 || piece.colour !== me)) marks.push([sq, `cc-attacked ${side}`]);
-      if (show.undefended && piece.type !== 'k' && c[piece.colour] === 0) marks.push([sq, `cc-undefended ${side}`]);
+      // Undefended: 1 = only their pieces, 2 = all pieces
+      if (show.undefended && piece.type !== 'k' && c[piece.colour] === 0 && (show.undefended === 2 || piece.colour !== me))
+        marks.push([sq, `cc-undefended ${side}`]);
     }
     if (show.pins) {
-      const { pinned, pinners } = findPins(pos);
+      // Pins: 1 = only their pieces pinned (by you), 2 = pins on both sides
+      const { pinned, pinners } = findPins(pos, show.pins === 1 ? me : null);
       for (const sq of pinned) marks.push([sq, 'cc-pinned']);
       for (const sq of pinners) marks.push([sq, 'cc-pinner']);
     }
 
+    // Checks: 1 = your checking moves, 2 = also the opponent's checking moves
+    const them = me === 'w' ? 'b' : 'w';
     const checks = show.checks ? findChecks(pos, me) : [];
+    const theirChecks = show.checks === 2 ? findChecks(pos, them) : [];
     const flipped = board.classList.contains('flipped');
 
-    const key = me + '|' + marks.map(m => m.join(':')).sort().join(',') + '|' + checks.map(c => c.from + c.to).join(',');
+    const key = me + '|' + marks.map(m => m.join(':')).sort().join(',') + '|' + checks.map(c => c.from + c.to).join(',') + '|' + theirChecks.map(c => c.from + c.to).join(',');
     if (key === overlayKey && layer) return;
     overlayKey = key;
 
@@ -623,7 +636,8 @@
       d.className = `cc-mark square-${sq} ${cls}`;
       layer.appendChild(d);
     }
-    if (checks.length) drawCheckArrows(layer, checks, flipped);
+    if (theirChecks.length) drawCheckArrows(layer, theirChecks, flipped, ORANGE, 'cc-check-head-theirs');
+    if (checks.length) drawCheckArrows(layer, checks, flipped, GREEN, 'cc-check-head');
   }
 
   // ---- Square rule: right-click a pawn to draw its "square" ----
