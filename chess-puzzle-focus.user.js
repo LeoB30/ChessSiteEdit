@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      2.1
+// @version      2.2
 // @description  Focus mode for chess.com puzzles: fullscreen board, info panel, auto-next, tactical overlays (attacks, undefended, pins, checks, forks, hanging pieces, captures, king safety, skewers/discoveries, square control, trapped pieces), square rule, training tools (hide aids, shortcuts, auto-retry, session stats, rating graph, timer, mistake log) and comfort options. Optional features are switched on in the hover menu.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -175,13 +175,21 @@
     #cc-focus-panel .cc-kbd { font: 12px/1.6 sans-serif; color: #bbb; }
     #cc-focus-panel .cc-kbd b { display: inline-block; min-width: 16px; padding: 0 4px; border: 1px solid #555; border-radius: 3px; text-align: center; color: #fff; }
 
-    /* Board toggles, left of the board */
+    /* Board aids menu: bottom left, above the Show all button, opens upwards on hover */
     #cc-attack-ctrl { display: none; }
     html.cc-focus #cc-attack-ctrl {
-      display: flex; flex-direction: column; gap: 6px; position: absolute; z-index: 10;
-      right: calc(100% + 10px); top: 50%; transform: translateY(-50%); width: 150px; max-height: 100%; overflow-y: auto;
+      display: flex; flex-direction: column; position: fixed; left: 16px; bottom: 60px; z-index: 99997; width: 200px;
       font: 12px/1.3 sans-serif; color: #aaa;
     }
+    #cc-attack-ctrl .cc-aids-handle {
+      padding: 8px 12px; border: 1px solid #3d3a36; border-radius: 6px; background: #2f2d2a; color: #ddd;
+      font: 600 13px sans-serif; cursor: default; box-shadow: 0 4px 14px rgba(0,0,0,.35);
+    }
+    #cc-attack-ctrl .cc-aids-list {
+      display: none; flex-direction: column; gap: 6px; margin-bottom: 8px; padding: 10px; max-height: calc(100vh - 140px); overflow-y: auto;
+      border: 1px solid #3d3a36; border-radius: 8px; background: #2f2d2a; box-shadow: 0 4px 14px rgba(0,0,0,.35);
+    }
+    #cc-attack-ctrl:hover .cc-aids-list { display: flex; }
     #cc-attack-ctrl .cc-toggle {
       padding: 7px 10px; border: 1px solid #555; border-radius: 6px; background: #2f2d2a; color: #ddd;
       font: 600 13px sans-serif; cursor: pointer; text-align: left;
@@ -190,10 +198,27 @@
     #cc-attack-ctrl .cc-toggle[aria-pressed="true"] { border-color: #81b64c; color: #fff; background: rgba(129,182,76,.15); }
     #cc-attack-ctrl .cc-legend { display: none; flex-direction: column; gap: 3px; margin-bottom: 4px; }
     #cc-attack-ctrl .cc-toggle[aria-pressed="true"] + .cc-legend { display: flex; }
-    #cc-attack-ctrl .cc-legend span {
+    #cc-attack-ctrl .cc-legend span,
+    #cc-preset-ctrl .cc-legend span {
       display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; box-sizing: border-box;
     }
     #cc-attack-ctrl [hidden] { display: none !important; }
+
+    /* Aid presets: three tick boxes just outside the board's left edge, vertically centred */
+    #cc-preset-ctrl { display: none; }
+    html.cc-focus #cc-preset-ctrl {
+      display: flex; flex-direction: column; gap: 6px; position: absolute; z-index: 10;
+      right: calc(100% + 10px); top: 50%; transform: translateY(-50%); width: 150px;
+      font: 600 13px/1.3 sans-serif; color: #ddd;
+    }
+    #cc-preset-ctrl label {
+      display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #555; border-radius: 6px;
+      background: #2f2d2a; cursor: pointer;
+    }
+    #cc-preset-ctrl label:hover { border-color: #888; }
+    #cc-preset-ctrl label:has(input:checked) { border-color: #81b64c; color: #fff; background: #36402c; }
+    #cc-preset-ctrl input { margin: 0; accent-color: #81b64c; width: 16px; height: 16px; }
+    #cc-preset-ctrl .cc-custom { font: 12px sans-serif; color: #888; padding: 0 2px; }
 
     /* Board overlays. square-XY classes are chess.com's own, so markers land on the right square either way up. */
     .cc-attack-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
@@ -646,7 +671,7 @@
         <div class="cc-section" data-feature="shortcuts">
           <h4>Keyboard shortcuts</h4>
           <div class="cc-kbd"><b>F</b> focus mode &nbsp;<b>N</b> next &nbsp;<b>H</b> hint &nbsp;<b>R</b> retry<br>
-            <b>A</b> show aids now &nbsp;<b>1</b>–<b>9</b>, <b>0</b> board toggles (top to bottom)</div>
+            <b>A</b> show aids now &nbsp;<b>1</b>–<b>9</b>, <b>0</b> Board aids toggles (top to bottom)</div>
         </div>
         <div class="cc-section" data-feature="settingsIO">
           <h4>Settings</h4>
@@ -709,6 +734,7 @@
       t.legendEl.hidden = !on;
       if (!on && show[t.id]) { show[t.id] = 0; t.sync(); }
     }
+    syncPresets();
     applyColours();
     applyBoardScale();
     if (!featureOn('hideAids')) aidsHiddenUntil = 0;
@@ -954,7 +980,7 @@
     if (aidsHidden() && anyAidOn) setText(elAids, `Aids in ${Math.ceil((aidsHiddenUntil - Date.now()) / 1000)}s (press A to show)`);
     else setText(elAids, '');
     const showBtn = $p('.cc-show-aids');
-    const btnText = !anyAidOn ? 'No aids switched on (use the buttons left of the board)'
+    const btnText = !anyAidOn ? 'No aids switched on (tick an option left of the board)'
                   : aidsHidden() ? 'Show aids now' : 'Aids are showing';
     setText(showBtn, btnText);
     showBtn.disabled = !anyAidOn || !aidsHidden();
@@ -1119,8 +1145,11 @@
   ];
   const show = {};
 
+  // Bottom-left "Board aids" menu (opens upwards on hover) holding the individual toggles
   const attackCtrl = document.createElement('div');
   attackCtrl.id = 'cc-attack-ctrl';
+  attackCtrl.innerHTML = '<div class="cc-aids-list"></div><div class="cc-aids-handle">Board aids ▲</div>';
+  const aidsList = attackCtrl.querySelector('.cc-aids-list');
   for (const t of BOARD_TOGGLES) {
     const states = t.states || ['Off', 'Theirs', 'All'];
     const saved = store.get(t.store), migrated = !!store.get(t.store + 'V2');
@@ -1145,15 +1174,64 @@
       store.set(t.store, show[t.id]);
       store.set(t.store + 'V2', '1');
       t.sync();
+      syncPresets();
       refreshAll(true);
     };
     t.sync();
     b.addEventListener('click', t.cycle);
-    attackCtrl.append(b, legend);
+    aidsList.append(b, legend);
   }
+
+  // ---- Aid presets (left of the board): No aids / Aids for me / All aids ----
+  //   No aids     = every toggle Off
+  //   Aids for me = every toggle on "Theirs" (square control left off)
+  //   All aids    = every toggle on "All" (square control on)
+  // Only the toggles of features you've switched on are touched. Only one box can be ticked;
+  // if you change toggles by hand so they match none of the presets, no box is ticked.
+  const PRESETS = [
+    { level: 0, label: 'No aids' },
+    { level: 1, label: 'Aids for me' },
+    { level: 2, label: 'All aids' },
+  ];
+  const activeToggles = () => BOARD_TOGGLES.filter(t => !t.feature || featureOn(t.feature));
+  const presetValue = (t, level) => (t.id === 'heatmap' ? (level === 2 ? 1 : 0) : level);
+  const presetCtrl = document.createElement('div');
+  presetCtrl.id = 'cc-preset-ctrl';
+  const presetBoxes = PRESETS.map(p => {
+    const lab = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.addEventListener('change', () => applyPreset(p.level));
+    lab.append(cb, document.createTextNode(p.label));
+    presetCtrl.appendChild(lab);
+    return cb;
+  });
+  const customNote = document.createElement('div');
+  customNote.className = 'cc-custom';
+  customNote.textContent = 'Custom (set in Board aids, bottom left)';
+  presetCtrl.appendChild(customNote);
+
+  function applyPreset(level) {
+    for (const t of activeToggles()) {
+      show[t.id] = presetValue(t, level);
+      store.set(t.store, show[t.id]);
+      store.set(t.store + 'V2', '1');
+      t.sync();
+    }
+    syncPresets();
+    refreshAll(true);
+  }
+  function syncPresets() {
+    const current = PRESETS.find(p => activeToggles().every(t => show[t.id] === presetValue(t, p.level)));
+    presetBoxes.forEach((cb, i) => { cb.checked = !!current && PRESETS[i] === current; });
+    customNote.hidden = !!current;
+  }
+  syncPresets();
+
   function placeAttackCtrl() {
     const main = document.querySelector('#board-layout-main');
-    if (main && attackCtrl.parentElement !== main) main.appendChild(attackCtrl);
+    if (main && presetCtrl.parentElement !== main) main.appendChild(presetCtrl);
+    if (!attackCtrl.isConnected) document.body.appendChild(attackCtrl);
   }
 
   /* =====================================================================
@@ -1466,7 +1544,7 @@
     } else if (btn.isConnected) {
       if (isOn()) setFocus(false);
       if (document.fullscreenElement) document.exitFullscreen();
-      btn.remove(); panel.remove(); attackCtrl.remove();
+      btn.remove(); panel.remove(); attackCtrl.remove(); presetCtrl.remove();
     }
     // Aids just became visible again: redraw
     const hiding = aidsHidden();

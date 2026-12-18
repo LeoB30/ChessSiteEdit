@@ -9,14 +9,15 @@ Tampermonkey userscript for chess.com puzzles.
 - Info panel (top left): side to move, coach message, rating, auto-next countdown.
 - Hover the panel for the menu: manual *Next puzzle*, auto-next delay (empty = off), *Square rule* (right-click a pawn to draw its square), settings for enabled features, and the **Features** checklist.
 - Automatically presses **Solve Puzzles** on chess.com/puzzles.
-- Board toggles left of the board. Each click cycles **Off → Theirs → All** (Theirs = only the opponent's pieces / king, i.e. your chances; All = both sides):
+- **Aid presets** (tick boxes left of the board, only one at a time): *No aids*, *Aids for me* (every aid on "Theirs", square control off) and *All aids* (every aid on "All", square control on). They only touch the aids of features you've switched on.
+- **Board aids** menu (bottom left, above *Show all*, opens on hover) with the individual toggles. Each click cycles **Off → Theirs → All** (Theirs = only the opponent's pieces / king, i.e. your chances; All = both sides). Changing one by hand shows "Custom" under the presets.
   - *Attacked pieces*: solid ring (orange = yours, blue = theirs)
   - *Undefended pieces*: dashed ring
   - *Pins*: purple stripes on the pinned piece, purple dot on the pinner
   - *Checks*: green arrows (solid = your moves, dashed = theirs)
 
 ## Optional features (tick them in the hover menu's Features list)
-**Tactical aids** (each adds a board toggle):
+**Tactical aids** (each adds a toggle to the Board aids menu):
 - *Forks*: cyan arrows for moves that attack two or more worthwhile pieces
 - *Hanging pieces*: "!" badge on pieces that can be won (attacked and undefended, or attacked by something cheaper)
 - *Captures*: yellow arrows for every capture
