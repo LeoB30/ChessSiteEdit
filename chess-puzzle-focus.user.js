@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      1.11
+// @version      1.12
 // @description  Adds a button (bottom left) on chess.com puzzle pages that goes fullscreen and hides everything except the board, with a small info panel (coach message + rating). Automatically goes to the next puzzle a set number of seconds after it's solved. Hover the panel for a manual Next button and the delay setting.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -339,8 +339,9 @@
   // ---- Board analysis overlays: attacked pieces, undefended pieces, pins ----
   const ORANGE = 'rgba(255,152,0,.95)', BLUE = 'rgba(66,165,245,.9)', PURPLE = '#ab47bc', GREEN = 'rgba(76,175,80,.9)';
   const TOGGLES = [
-    { id: 'attacked', label: 'Attacked pieces', store: 'ccFocusShowAttacks', legend: `
-        <div><span style="background:${ORANGE}"></span>Your piece is attacked</div>
+    // Cycles Off -> Theirs (only their pieces you attack) -> All (yours and theirs)
+    { id: 'attacked', label: 'Attacked pieces', store: 'ccFocusShowAttacks', states: ['Off', 'Theirs', 'All'], legend: `
+        <div class="cc-only-all"><span style="background:${ORANGE}"></span>Your piece is attacked</div>
         <div><span style="background:${BLUE}"></span>You attack their piece</div>` },
     { id: 'undefended', label: 'Undefended pieces', store: 'ccFocusShowUndefended', legend: `
         <div><span style="border:2px dashed ${ORANGE}"></span>Your piece, undefended</div>
@@ -356,7 +357,14 @@
   const attackCtrl = document.createElement('div');
   attackCtrl.id = 'cc-attack-ctrl';
   for (const t of TOGGLES) {
-    try { show[t.id] = localStorage.getItem(t.store) === '1'; } catch (e) { show[t.id] = false; }
+    // show[id] is a state number: 0 = off; 1 = on (or the 2nd state of a multi-state toggle); 2 = 3rd state, ...
+    const states = t.states || ['Off', 'On'];
+    let saved = null;
+    try { saved = localStorage.getItem(t.store); } catch (e) { /* ignore */ }
+    // Older versions stored '1' for "on": for multi-state toggles that meant everything was shown (the last state)
+    show[t.id] = saved === null ? 0
+               : (t.states && saved === '1' && !localStorage.getItem(t.store + 'V2')) ? states.length - 1
+               : Math.min(states.length - 1, Math.max(0, parseInt(saved, 10) || 0));
     const b = document.createElement('button');
     b.className = 'cc-toggle';
     b.type = 'button';
@@ -364,13 +372,18 @@
     legend.className = 'cc-legend';
     legend.innerHTML = t.legend;
     const sync = () => {
-      b.setAttribute('aria-pressed', String(show[t.id]));
-      b.textContent = `${t.label}: ${show[t.id] ? 'On' : 'Off'}`;
+      b.setAttribute('aria-pressed', String(show[t.id] > 0));
+      b.textContent = `${t.label}: ${states[show[t.id]]}`;
+      // In "Theirs" mode only the "their piece" line of the key applies
+      legend.querySelectorAll('.cc-only-all').forEach(el => { el.style.display = show[t.id] === 1 ? 'none' : ''; });
     };
     sync();
     b.addEventListener('click', () => {
-      show[t.id] = !show[t.id];
-      try { localStorage.setItem(t.store, show[t.id] ? '1' : '0'); } catch (e) { /* ignore */ }
+      show[t.id] = (show[t.id] + 1) % states.length;
+      try {
+        localStorage.setItem(t.store, String(show[t.id]));
+        if (t.states) localStorage.setItem(t.store + 'V2', '1');
+      } catch (e) { /* ignore */ }
       sync();
       overlayKey = null;
       updateAttacks();
@@ -582,7 +595,8 @@
       const c = cover.get(sq) || { w: 0, b: 0 };
       const enemy = piece.colour === 'w' ? 'b' : 'w';
       const side = piece.colour === me ? 'cc-mine' : 'cc-theirs';
-      if (show.attacked && c[enemy] > 0) marks.push([sq, `cc-attacked ${side}`]);
+      // Attacked: 1 = only their pieces (that you attack), 2 = all pieces
+      if (show.attacked && c[enemy] > 0 && (show.attacked === 2 || piece.colour !== me)) marks.push([sq, `cc-attacked ${side}`]);
       if (show.undefended && piece.type !== 'k' && c[piece.colour] === 0) marks.push([sq, `cc-undefended ${side}`]);
     }
     if (show.pins) {

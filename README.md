@@ -10,7 +10,7 @@ Features (puzzle pages):
 - Hover the panel: manual *Next puzzle* button, the auto-next delay in seconds (empty = off), and the *Square rule* option: when on, right-click a pawn to draw its square (right-click again to remove).
 - Automatically presses **Solve Puzzles** on the chess.com/puzzles page.
 - Toggles left of the board:
-  - *Attacked pieces*: solid ring (orange = yours, blue = theirs)
+  - *Attacked pieces*: click to cycle Off → Theirs (only their pieces you attack, blue) → All (orange = yours, blue = theirs); solid ring
   - *Undefended pieces*: dashed ring (orange = yours, blue = theirs)
   - *Pins*: purple stripes on the pinned piece, purple dot on the piece pinning it
   - *Checks*: green arrows for every legal move of yours that gives check (including discovered checks)
