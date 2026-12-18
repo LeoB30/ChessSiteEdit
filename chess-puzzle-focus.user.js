@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      2.6
+// @version      2.7
 // @description  Focus mode for chess.com puzzles: fullscreen board, info panel, auto-next, tactical overlays (attacks, undefended, pins, checks, forks, hanging pieces, captures, king safety, skewers/discoveries, square control, trapped pieces), square rule, training tools (hide aids, shortcuts, auto-retry, session stats, rating graph, timer, mistake log) and comfort options. Optional features are switched on in the hover menu.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -658,6 +658,7 @@
         <div class="cc-section" data-feature="hideAids">
           <h4>Hide aids until stuck</h4>
           <label>Show aids after (seconds) <input class="cc-aids-delay" type="number" min="0" step="1"></label>
+          <label>Add per move you make (seconds) <input class="cc-aids-per-move" type="number" min="0" step="1"></label>
           <button class="cc-btn cc-small cc-show-aids" type="button">Show aids now</button>
         </div>
         <div class="cc-section" data-feature="timer">
@@ -781,7 +782,19 @@
   $p('.cc-aids-delay').addEventListener('change', e => { store.set(AIDS_KEY, Math.max(0, parseFloat(e.target.value) || 0)); e.target.value = aidsDelay(); });
   let aidsHiddenUntil = 0;
   const aidsHidden = () => featureOn('hideAids') && Date.now() < aidsHiddenUntil;
-  function showAidsNow() { aidsHiddenUntil = 0; refreshAll(true); }
+  // Each move you make adds more hidden time (default 10 s). If the wait had already run out, the aids are hidden
+  // again for that long, so you get fresh thinking time in the new position. Not after "Show aids now" / A.
+  const AIDS_MOVE_KEY = 'ccFocusAidsPerMove';
+  const aidsPerMove = () => { const v = parseFloat(store.get(AIDS_MOVE_KEY, '10')); return isNaN(v) ? 10 : Math.max(0, v); };
+  $p('.cc-aids-per-move').value = aidsPerMove();
+  $p('.cc-aids-per-move').addEventListener('change', e => { store.set(AIDS_MOVE_KEY, Math.max(0, parseFloat(e.target.value) || 0)); e.target.value = aidsPerMove(); });
+  let aidsRevealedByHand = false;
+  function extendAidsForMove() {
+    if (!featureOn('hideAids') || aidsRevealedByHand || !aidsPerMove()) return;
+    aidsHiddenUntil = Math.max(aidsHiddenUntil, Date.now()) + aidsPerMove() * 1000;
+    // (no redraw here: this runs inside the main refresh, which hides the overlays right after)
+  }
+  function showAidsNow() { aidsHiddenUntil = 0; aidsRevealedByHand = true; refreshAll(true); }
   $p('.cc-show-aids').addEventListener('click', showAidsNow);
 
   // ---- Timer limit ----
@@ -1055,17 +1068,36 @@
     puzzle.failed = false;
     puzzle.snap = puzzle.prevSnap = null;
     aidsHiddenUntil = featureOn('hideAids') && isPuzzlePage() ? Date.now() + aidsDelay() * 1000 : 0;
+    aidsRevealedByHand = false;
     overlayKey = null;
+  }
+
+  // Colour of the side that just moved: the colour of a piece that now stands on a square it didn't before
+  function movedColour(before, after) {
+    for (const [sq, p] of after) {
+      const was = before.get(sq);
+      if (!was || was.colour !== p.colour || was.type !== p.type) return p.colour;
+    }
+    return null;
   }
 
   function trackPuzzle(pos) {
     if (!isPuzzlePage()) return;
-    // A big change in the position (more than a castling move) means a new puzzle was loaded
-    if (pos.size && posDiff(puzzle.lastPos, pos) > 4) onNewPuzzle();
-    puzzle.lastPos = pos;
+    const board = getBoard();
+    // While a piece is being dragged the position is incomplete: wait until it's dropped
+    if (board && !board.querySelector('.piece.dragging')) {
+      const diff = posDiff(puzzle.lastPos, pos);
+      // A big change in the position (more than a castling move) means a new puzzle was loaded
+      if (pos.size && diff > 4) onNewPuzzle();
+      // A small change is a move; if it was yours, give the hidden aids more time
+      else if (diff > 0 && puzzle.lastPos.size) {
+        const me = board.classList.contains('flipped') ? 'b' : 'w';
+        if (movedColour(puzzle.lastPos, pos) === me) extendAidsForMove();
+      }
+      puzzle.lastPos = pos;
+    }
 
     // Remember the positions where it's our turn to find a move, for the mistake log
-    const board = getBoard();
     const wrong = board && board.querySelector('.effect [id="incorrect"]');
     const m = /^(white|black) to move$/i.exec(coachLine());
     if (m && pos.size && !wrong) {

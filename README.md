@@ -29,7 +29,7 @@ Tampermonkey userscript for chess.com puzzles.
 - *"Win a …" puzzles: only aids for that piece*: when the coach asks you to win (capture, take, trap) a pawn, knight, bishop, rook or queen, only aids about their pieces of that type are drawn (attacks on it, pins/skewers/discoveries involving it, forks, captures and checks that hit it, square control on it and its escape squares)
 
 **Training**
-- *Hide aids until stuck*: overlays stay hidden for the first N seconds of each puzzle (press A or "Show aids now" to reveal early)
+- *Hide aids until stuck*: overlays stay hidden for the first N seconds of each puzzle, plus extra time for every move you make (default 10 s; if the wait had run out, the aids hide again for that long). Press A or "Show aids now" to reveal early, which also stops moves from hiding them again for that puzzle
 - *Keyboard shortcuts*: F focus, N next, H hint, R retry, A show aids, 1–9 / 0 board toggles
 - *Auto-retry on mistakes*: red flash, then Retry is pressed for you
 - *Session stats*: solved / attempted, accuracy, average solve time, rating change
