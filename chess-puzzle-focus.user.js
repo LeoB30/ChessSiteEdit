@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      2.3
+// @version      2.4
 // @description  Focus mode for chess.com puzzles: fullscreen board, info panel, auto-next, tactical overlays (attacks, undefended, pins, checks, forks, hanging pieces, captures, king safety, skewers/discoveries, square control, trapped pieces), square rule, training tools (hide aids, shortcuts, auto-retry, session stats, rating graph, timer, mistake log) and comfort options. Optional features are switched on in the hover menu.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -1220,6 +1220,10 @@
   customNote.className = 'cc-custom';
   customNote.textContent = 'Custom (set in Board aids, bottom left)';
   presetCtrl.appendChild(customNote);
+  const rcNote = document.createElement('div');
+  rcNote.className = 'cc-custom';
+  rcNote.textContent = 'Tip: right-click an empty square to switch between No aids and Aids for me.';
+  presetCtrl.appendChild(rcNote);
 
   function applyPreset(level) {
     for (const t of activeToggles()) {
@@ -1231,8 +1235,14 @@
     syncPresets();
     refreshAll(true);
   }
+  // Level of the preset the toggles currently match (0, 1, 2), or null for a custom mix
+  function currentPreset() {
+    const p = PRESETS.find(pr => activeToggles().every(t => show[t.id] === presetValue(t, pr.level)));
+    return p ? p.level : null;
+  }
   function syncPresets() {
-    const current = PRESETS.find(p => activeToggles().every(t => show[t.id] === presetValue(t, p.level)));
+    const level = currentPreset();
+    const current = level === null ? null : PRESETS.find(p => p.level === level);
     presetBoxes.forEach((cb, i) => { cb.checked = !!current && PRESETS[i] === current; });
     customNote.hidden = !!current;
   }
@@ -1434,28 +1444,37 @@
     const flipped = board.classList.contains('flipped');
     return `${flipped ? 8 - col : col + 1}${flipped ? row + 1 : 8 - row}`;
   }
+  // Right-clicks on the board in focus mode that we take over (all others are left to chess.com):
+  //   a pawn (when Square rule is on) -> draw / remove its square
+  //   an empty square                 -> switch between "No aids" and "Aids for me"
   function rightClickTarget(e) {
-    if (!sqRuleOn || !isOn() || e.button !== 2) return null;
+    if (!isOn() || e.button !== 2) return null;
     const board = getBoard();
     if (!board || !board.contains(e.target)) return null;
     const sq = squareAtPoint(board, e.clientX, e.clientY);
-    const p = sq && readBoard(board).get(sq);
-    return p && p.type === 'p' ? sq : null;
+    if (!sq) return null;
+    const p = readBoard(board).get(sq);
+    if (!p) return { kind: 'empty', sq };
+    if (p.type === 'p' && sqRuleOn) return { kind: 'pawn', sq };
+    return null;
   }
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
     window.addEventListener(type, e => {
-      const sq = rightClickTarget(e);
-      if (!sq) return;
+      const target = rightClickTarget(e);
+      if (!target) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (type === 'pointerdown') {
-        if (sqRulePawns.has(sq)) sqRulePawns.delete(sq); else sqRulePawns.add(sq);
+      if (type !== 'pointerdown') return;
+      if (target.kind === 'pawn') {
+        if (sqRulePawns.has(target.sq)) sqRulePawns.delete(target.sq); else sqRulePawns.add(target.sq);
         updateSquareRule();
+      } else {
+        applyPreset(currentPreset() === 0 ? 1 : 0);
       }
     }, true);
   }
   window.addEventListener('contextmenu', e => {
-    if (!sqRuleOn || !isOn()) return;
+    if (!isOn()) return;
     const board = getBoard();
     if (board && board.contains(e.target)) e.preventDefault();
   }, true);
