@@ -13,3 +13,4 @@ Features (puzzle pages):
   - *Attacked pieces*: solid ring (orange = yours, blue = theirs)
   - *Undefended pieces*: dashed ring (orange = yours, blue = theirs)
   - *Pins*: purple stripes on the pinned piece, purple dot on the piece pinning it
+  - *Checks*: green arrows for every legal move of yours that gives check (including discovered checks)

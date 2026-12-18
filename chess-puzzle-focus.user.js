@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      1.9
+// @version      1.10
 // @description  Adds a button (bottom left) on chess.com puzzle pages that goes fullscreen and hides everything except the board, with a small info panel (coach message + rating). Automatically goes to the next puzzle a set number of seconds after it's solved. Hover the panel for a manual Next button and the delay setting.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -121,6 +121,8 @@
     /* Pins: purple stripes on the pinned piece, purple dot on the piece doing the pinning */
     .cc-pinned { background: repeating-linear-gradient(45deg, rgba(171, 71, 188, .45) 0 6px, transparent 6px 12px);
                  box-shadow: inset 0 0 0 2px rgba(171, 71, 188, .95); }
+    /* Checks: green arrows from the piece to the square where it gives check */
+    .cc-checks-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
     .cc-pinner::after { content: ""; position: absolute; top: 6%; right: 6%; width: 22%; height: 22%;
                         border-radius: 50%; background: #ab47bc; box-shadow: 0 0 0 2px #fff; }
   `;
@@ -317,7 +319,7 @@
   }
 
   // ---- Board analysis overlays: attacked pieces, undefended pieces, pins ----
-  const ORANGE = 'rgba(255,152,0,.95)', BLUE = 'rgba(66,165,245,.9)', PURPLE = '#ab47bc';
+  const ORANGE = 'rgba(255,152,0,.95)', BLUE = 'rgba(66,165,245,.9)', PURPLE = '#ab47bc', GREEN = 'rgba(76,175,80,.9)';
   const TOGGLES = [
     { id: 'attacked', label: 'Attacked pieces', store: 'ccFocusShowAttacks', legend: `
         <div><span style="background:${ORANGE}"></span>Your piece is attacked</div>
@@ -328,6 +330,8 @@
     { id: 'pins', label: 'Pins', store: 'ccFocusShowPins', legend: `
         <div><span style="background:repeating-linear-gradient(45deg,${PURPLE} 0 3px,transparent 3px 6px);border:1px solid ${PURPLE}"></span>Pinned piece</div>
         <div><span style="background:${PURPLE};border-radius:50%"></span>Piece doing the pinning</div>` },
+    { id: 'checks', label: 'Checks', store: 'ccFocusShowChecks', legend: `
+        <div><span style="background:linear-gradient(90deg,transparent 0 10%,${GREEN} 10% 90%,transparent 90%);height:4px;vertical-align:3px"></span>Your moves that give check</div>` },
   ];
   const show = {};
 
@@ -438,6 +442,97 @@
     return { pinned, pinners };
   }
 
+  // ---- Checks: moves for `side` that give check (pseudo-legal moves, minus ones leaving own king in check) ----
+  function isAttacked(pos, sq, byColour) {
+    for (const [from, piece] of pos) {
+      if (piece.colour !== byColour) continue;
+      if (attacksFrom(pos, +from[0], +from[1], piece).includes(sq)) return true;
+    }
+    return false;
+  }
+
+  function kingSquare(pos, colour) {
+    for (const [sq, p] of pos) if (p.colour === colour && p.type === 'k') return sq;
+    return null;
+  }
+
+  function movesFor(pos, from, piece) {
+    const f = +from[0], r = +from[1];
+    const out = [];   // { to, promo }
+    const occ = (x, y) => pos.get(`${x}${y}`);
+    if (piece.type === 'p') {
+      const dy = piece.colour === 'w' ? 1 : -1;
+      const start = piece.colour === 'w' ? 2 : 7;
+      const last = piece.colour === 'w' ? 8 : 1;
+      const push = (x, y) => {
+        if (y === last) for (const promo of ['q', 'n']) out.push({ to: `${x}${y}`, promo });
+        else out.push({ to: `${x}${y}` });
+      };
+      if (onBoard(f, r + dy) && !occ(f, r + dy)) {
+        push(f, r + dy);
+        if (r === start && !occ(f, r + 2 * dy)) push(f, r + 2 * dy);
+      }
+      for (const dx of [-1, 1]) {
+        const t = occ(f + dx, r + dy);
+        if (t && t.colour !== piece.colour) push(f + dx, r + dy);
+      }
+    } else {
+      for (const to of attacksFrom(pos, f, r, piece)) {
+        const t = pos.get(to);
+        if (!t || t.colour !== piece.colour) out.push({ to });
+      }
+    }
+    return out.filter(m => { const t = pos.get(m.to); return !(t && t.type === 'k'); });
+  }
+
+  function findChecks(pos, side) {
+    const enemy = side === 'w' ? 'b' : 'w';
+    if (!kingSquare(pos, enemy)) return [];
+    const checks = [];
+    for (const [from, piece] of pos) {
+      if (piece.colour !== side) continue;
+      for (const m of movesFor(pos, from, piece)) {
+        const next = new Map(pos);
+        next.delete(from);
+        next.set(m.to, m.promo ? { colour: side, type: m.promo } : piece);
+        const myKing = kingSquare(next, side);
+        if (myKing && isAttacked(next, myKing, enemy)) continue;            // illegal: own king left in check
+        if (isAttacked(next, kingSquare(next, enemy), side)) checks.push({ from, to: m.to });
+      }
+    }
+    // A pawn promoting to both queen and knight can give the same check twice: keep one arrow
+    const seen = new Set();
+    return checks.filter(c => { const k = c.from + c.to; if (seen.has(k)) return false; seen.add(k); return true; });
+  }
+
+  function drawCheckArrows(layer, checks, flipped) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'cc-checks-svg');
+    svg.setAttribute('viewBox', '0 0 8 8');
+    svg.innerHTML = `<defs><marker id="cc-check-head" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3" markerHeight="3" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="${GREEN}"/></marker></defs>`;
+    // Centre of a square in board coordinates (0..8), respecting which way the board is turned
+    const centre = sq => {
+      const f = +sq[0], r = +sq[1];
+      return flipped ? [8 - f + 0.5, r - 1 + 0.5] : [f - 1 + 0.5, 8 - r + 0.5];
+    };
+    for (const c of checks) {
+      const [x1, y1] = centre(c.from), [x2, y2] = centre(c.to);
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      const shorten = 0.3 / len;   // stop just short of the square's centre so the head sits on the square
+      const line = document.createElementNS(NS, 'line');
+      line.setAttribute('x1', x1); line.setAttribute('y1', y1);
+      line.setAttribute('x2', x2 - (x2 - x1) * shorten); line.setAttribute('y2', y2 - (y2 - y1) * shorten);
+      line.setAttribute('stroke', GREEN);
+      line.setAttribute('stroke-width', '0.16');
+      line.setAttribute('stroke-linecap', 'round');
+      line.setAttribute('marker-end', 'url(#cc-check-head)');
+      svg.appendChild(line);
+    }
+    layer.appendChild(svg);
+  }
+
   function updateAttacks() {
     const board = document.querySelector('#board-primary');
     if (!board) return;
@@ -478,7 +573,10 @@
       for (const sq of pinners) marks.push([sq, 'cc-pinner']);
     }
 
-    const key = me + '|' + marks.map(m => m.join(':')).sort().join(',');
+    const checks = show.checks ? findChecks(pos, me) : [];
+    const flipped = board.classList.contains('flipped');
+
+    const key = me + '|' + marks.map(m => m.join(':')).sort().join(',') + '|' + checks.map(c => c.from + c.to).join(',');
     if (key === overlayKey && layer) return;
     overlayKey = key;
 
@@ -493,6 +591,7 @@
       d.className = `cc-mark square-${sq} ${cls}`;
       layer.appendChild(d);
     }
+    if (checks.length) drawCheckArrows(layer, checks, flipped);
   }
 
   new MutationObserver(() => { checkSolved(); updatePanel(); updateAttacks(); })
