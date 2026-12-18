@@ -25,6 +25,7 @@ Tampermonkey userscript for chess.com puzzles.
 - *Skewers & discoveries*: dotted ring on a skewered piece (dot on the skewering piece); "D" badge on a piece you can move to uncover an attack
 - *Square control*: green/red heatmap of who controls each square (On/Off)
 - *Trapped pieces*: cross-hatching on a threatened piece with no safe square
+- *Checkmate puzzles: only king aids*: when the coach message mentions "checkmate", only aids about the opponent's king are drawn (your checks, attacks on their king, pins/skewers/discovered checks against it, forks and captures that give check, their king's safety zone, square control around it)
 
 **Training**
 - *Hide aids until stuck*: overlays stay hidden for the first N seconds of each puzzle (press A or "Show aids now" to reveal early)
