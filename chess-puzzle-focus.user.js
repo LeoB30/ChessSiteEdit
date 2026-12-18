@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      2.0
+// @version      2.1
 // @description  Focus mode for chess.com puzzles: fullscreen board, info panel, auto-next, tactical overlays (attacks, undefended, pins, checks, forks, hanging pieces, captures, king safety, skewers/discoveries, square control, trapped pieces), square rule, training tools (hide aids, shortcuts, auto-retry, session stats, rating graph, timer, mistake log) and comfort options. Optional features are switched on in the hover menu.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -949,9 +949,15 @@
       setText(elStats, total ? `Session: ${session.solved}/${total} (${acc}) · avg ${avg}${delta}` : `Session: no puzzles yet${delta}`);
     }
 
-    // Aids countdown
-    if (aidsHidden()) setText(elAids, `Aids in ${Math.ceil((aidsHiddenUntil - Date.now()) / 1000)}s (press A to show)`);
+    // Aids countdown, and the "Show aids now" button says why it can't do anything
+    const anyAidOn = BOARD_TOGGLES.some(t => show[t.id] && (!t.feature || featureOn(t.feature)));
+    if (aidsHidden() && anyAidOn) setText(elAids, `Aids in ${Math.ceil((aidsHiddenUntil - Date.now()) / 1000)}s (press A to show)`);
     else setText(elAids, '');
+    const showBtn = $p('.cc-show-aids');
+    const btnText = !anyAidOn ? 'No aids switched on (use the buttons left of the board)'
+                  : aidsHidden() ? 'Show aids now' : 'Aids are showing';
+    setText(showBtn, btnText);
+    showBtn.disabled = !anyAidOn || !aidsHidden();
 
     const disabled = !findNextButton();
     if (elNext.disabled !== disabled) elNext.disabled = disabled;
