@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      1.10
+// @version      1.11
 // @description  Adds a button (bottom left) on chess.com puzzle pages that goes fullscreen and hides everything except the board, with a small info panel (coach message + rating). Automatically goes to the next puzzle a set number of seconds after it's solved. Hover the panel for a manual Next button and the delay setting.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -89,6 +89,21 @@
       background: #222; color: #fff; font: 14px sans-serif; text-align: right;
     }
     #cc-focus-panel .cc-hint-text { font-size: 12px; color: #888; }
+    /* Menu toggle (square rule) */
+    #cc-focus-panel .cc-menu-toggle {
+      padding: 8px 12px; border: 1px solid #555; border-radius: 6px; background: transparent; color: #ddd;
+      font: 600 14px sans-serif; cursor: pointer; text-align: left;
+    }
+    #cc-focus-panel .cc-menu-toggle:hover { border-color: #888; }
+    #cc-focus-panel .cc-menu-toggle[aria-pressed="true"] { border-color: #81b64c; color: #fff; background: rgba(129,182,76,.15); }
+
+    /* Square rule boxes drawn on the board */
+    .cc-square-layer { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+    .cc-square-rule {
+      position: absolute; box-sizing: border-box; pointer-events: none;
+      border: 4px dashed rgba(255, 213, 79, .95); background: rgba(255, 213, 79, .14); border-radius: 4px;
+    }
+    .cc-square-rule.cc-promo-mark { border-style: solid; background: rgba(255, 213, 79, .35); border-width: 3px; }
     /* Board-analysis toggles: just outside the board's left edge, vertically centred */
     #cc-attack-ctrl { display: none; }
     html.cc-focus #cc-attack-ctrl {
@@ -141,6 +156,7 @@
     if (on) { wasSolved = isSolved(); updatePanel(); }
     else cancelAutoNext();
     updateAttacks();
+    updateSquareRule();
     // let chess.com recalculate the board size for the new space
     setTimeout(() => window.dispatchEvent(new Event('resize')), 100);
   }
@@ -178,6 +194,8 @@
           <input class="cc-delay" type="number" min="0" step="0.5">
         </label>
         <div class="cc-hint-text">Leave empty to turn auto-next off.</div>
+        <button class="cc-menu-toggle cc-sqrule-toggle" type="button" aria-pressed="false">Square rule: Off</button>
+        <div class="cc-hint-text">When on, right-click a pawn to draw its square. Right-click it again to remove it.</div>
       </div>
     </div>`;
   const elToMove = panel.querySelector('.cc-tomove');
@@ -594,7 +612,142 @@
     if (checks.length) drawCheckArrows(layer, checks, flipped);
   }
 
-  new MutationObserver(() => { checkSolved(); updatePanel(); updateAttacks(); })
+  // ---- Square rule: right-click a pawn to draw its "square" ----
+  // The square runs from the pawn to its promotion square and is as wide as it is tall, drawn toward the
+  // enemy king. If the defending king can step inside it, it catches the pawn. A pawn on its starting
+  // rank counts as one rank further on, because it can move two squares.
+  const SQRULE_KEY = 'ccFocusSquareRule';
+  const elSqToggle = panel.querySelector('.cc-sqrule-toggle');
+  let sqRuleOn = false;
+  try { sqRuleOn = localStorage.getItem(SQRULE_KEY) === '1'; } catch (e) { /* ignore */ }
+  const sqRulePawns = new Set();   // squares ("fr") of pawns that currently show their square
+  let sqRuleKey = null;
+
+  function syncSqToggle() {
+    elSqToggle.setAttribute('aria-pressed', String(sqRuleOn));
+    elSqToggle.textContent = 'Square rule: ' + (sqRuleOn ? 'On' : 'Off');
+  }
+  syncSqToggle();
+  elSqToggle.addEventListener('click', () => {
+    sqRuleOn = !sqRuleOn;
+    try { localStorage.setItem(SQRULE_KEY, sqRuleOn ? '1' : '0'); } catch (e) { /* ignore */ }
+    if (!sqRuleOn) sqRulePawns.clear();
+    syncSqToggle();
+    sqRuleKey = null;
+    updateSquareRule();
+  });
+
+  // Which square ("fr") is under the mouse, respecting which way the board is turned
+  function squareAtPoint(board, clientX, clientY) {
+    const rect = board.getBoundingClientRect();
+    const col = Math.floor((clientX - rect.left) / rect.width * 8);
+    const row = Math.floor((clientY - rect.top) / rect.height * 8);
+    if (col < 0 || col > 7 || row < 0 || row > 7) return null;
+    const flipped = board.classList.contains('flipped');
+    const f = flipped ? 8 - col : col + 1;
+    const r = flipped ? row + 1 : 8 - row;
+    return `${f}${r}`;
+  }
+
+  function pawnAt(board, sq) {
+    const p = readBoard(board).get(sq);
+    return p && p.type === 'p' ? p : null;
+  }
+
+  // Take over right-clicks on pawns only (capture phase, before chess.com's own handlers)
+  function rightClickTarget(e) {
+    if (!sqRuleOn || !isOn() || e.button !== 2) return null;
+    const board = document.querySelector('#board-primary');
+    if (!board || !board.contains(e.target)) return null;
+    const sq = squareAtPoint(board, e.clientX, e.clientY);
+    return sq && pawnAt(board, sq) ? sq : null;
+  }
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+    window.addEventListener(type, e => {
+      const sq = rightClickTarget(e);
+      if (!sq) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (type === 'pointerdown') {
+        if (sqRulePawns.has(sq)) sqRulePawns.delete(sq); else sqRulePawns.add(sq);
+        updateSquareRule();
+      }
+    }, true);
+  }
+  window.addEventListener('contextmenu', e => {
+    if (!sqRuleOn || !isOn()) return;
+    const board = document.querySelector('#board-primary');
+    if (board && board.contains(e.target)) { e.preventDefault(); }
+  }, true);
+
+  // Box covering files f1..f2 and ranks r1..r2 (inclusive), as percentages of the board
+  function boxStyle(f1, f2, r1, r2, flipped) {
+    const left = flipped ? 8 - f2 : f1 - 1;
+    const top = flipped ? r1 - 1 : 8 - r2;
+    return `left:${left * 12.5}%;top:${top * 12.5}%;width:${(f2 - f1 + 1) * 12.5}%;height:${(r2 - r1 + 1) * 12.5}%`;
+  }
+
+  function updateSquareRule() {
+    const board = document.querySelector('#board-primary');
+    if (!board) return;
+    let layer = board.querySelector(':scope > .cc-square-layer');
+    const pos = readBoard(board);
+
+    // Forget pawns that have moved, been captured, or belong to an old puzzle
+    for (const sq of [...sqRulePawns]) {
+      const p = pos.get(sq);
+      if (!p || p.type !== 'p') sqRulePawns.delete(sq);
+    }
+
+    if (!sqRuleOn || !isOn() || sqRulePawns.size === 0) {
+      if (layer) layer.remove();
+      sqRuleKey = null;
+      return;
+    }
+
+    const flipped = board.classList.contains('flipped');
+    const boxes = [];
+    for (const sq of sqRulePawns) {
+      const pawn = pos.get(sq);
+      const f = +sq[0];
+      const white = pawn.colour === 'w';
+      let r = +sq[1];
+      if (white && r === 2) r = 3;          // double step
+      if (!white && r === 7) r = 6;
+      const promoRank = white ? 8 : 1;
+      const size = Math.abs(promoRank - r) + 1;   // squares from pawn to promotion square, inclusive
+
+      // Draw toward the enemy king (or toward the centre if there's no king on the board)
+      let kingFile = null;
+      for (const [ksq, p] of pos) if (p.type === 'k' && p.colour !== pawn.colour) kingFile = +ksq[0];
+      const goRight = kingFile !== null ? kingFile >= f : f <= 4;
+      const f1 = goRight ? f : Math.max(1, f - size + 1);
+      const f2 = goRight ? Math.min(8, f + size - 1) : f;
+      const r1 = Math.min(r, promoRank), r2 = Math.max(r, promoRank);
+      boxes.push(boxStyle(f1, f2, r1, r2, flipped));
+      boxes.push('promo:' + boxStyle(f, f, promoRank, promoRank, flipped));   // mark the promotion square
+    }
+
+    const key = boxes.join('|');
+    if (key === sqRuleKey && layer) return;
+    sqRuleKey = key;
+
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.className = 'cc-square-layer';
+      board.appendChild(layer);
+    }
+    layer.textContent = '';
+    for (const b of boxes) {
+      const d = document.createElement('div');
+      const promo = b.startsWith('promo:');
+      d.className = 'cc-square-rule' + (promo ? ' cc-promo-mark' : '');
+      d.setAttribute('style', promo ? b.slice(6) : b);
+      layer.appendChild(d);
+    }
+  }
+
+  new MutationObserver(() => { checkSolved(); updatePanel(); updateAttacks(); updateSquareRule(); })
     .observe(document.body, { childList: true, subtree: true, characterData: true });
 
   // ---- Auto-press "Solve Puzzles" on the /puzzles landing page ----
