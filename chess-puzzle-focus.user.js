@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      2.4
+// @version      2.5
 // @description  Focus mode for chess.com puzzles: fullscreen board, info panel, auto-next, tactical overlays (attacks, undefended, pins, checks, forks, hanging pieces, captures, king safety, skewers/discoveries, square control, trapped pieces), square rule, training tools (hide aids, shortcuts, auto-retry, session stats, rating graph, timer, mistake log) and comfort options. Optional features are switched on in the hover menu.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -35,6 +35,7 @@
     { id: 'heatmap', group: 'Tactical aids', label: 'Square control heatmap' },
     { id: 'trapped', group: 'Tactical aids', label: 'Trapped pieces' },
     { id: 'mateFocus', group: 'Tactical aids', label: 'Checkmate puzzles: only king aids' },
+    { id: 'pieceFocus', group: 'Tactical aids', label: '"Win a …" puzzles: only aids for that piece' },
     { id: 'hideAids', group: 'Training', label: 'Hide aids until stuck' },
     { id: 'shortcuts', group: 'Training', label: 'Keyboard shortcuts' },
     { id: 'autoRetry', group: 'Training', label: 'Auto-retry on mistakes' },
@@ -463,6 +464,7 @@
   // kingOnly: only pins against the king
   function findPins(pos, onlyBy = null, kingOnly = false) {
     const pinned = new Set(), pinners = new Set();
+    const pairs = [];   // { pinned, pinner, behind }
     for (const [sq, attacker] of pos) {
       if (onlyBy && attacker.colour !== onlyBy) continue;
       for (const [dx, dy] of slideDirs(attacker.type)) {
@@ -476,6 +478,7 @@
             } else {
               if (here.colour === first.piece.colour && (here.type === 'k' || (!kingOnly && VALUE[here.type] > VALUE[first.piece.type]))) {
                 pinned.add(first.sq); pinners.add(sq);
+                pairs.push({ pinned: first.sq, pinner: sq, behind: `${x}${y}` });
               }
               break;
             }
@@ -484,7 +487,7 @@
         }
       }
     }
-    return { pinned, pinners };
+    return { pinned, pinners, pairs };
   }
 
   // Skewers: a slider attacks a valuable enemy piece (or the king) with a less valuable enemy piece behind it.
@@ -494,6 +497,7 @@
     const enemy = other(side);
     const skewered = new Set(), skewerers = new Set(), discoverers = new Set();
     const kingSkewered = new Set(), kingSkewerers = new Set(), kingDiscoverers = new Set();   // involving the enemy king
+    const skewerPairs = [], discoveryPairs = [];   // { front, behind, by } and { mover, target }
     const cover = coverage(pos);
     let legal = null;
     for (const [sq, s] of pos) {
@@ -511,6 +515,7 @@
                   (first.piece.type === 'k' || VALUE[first.piece.type] > VALUE[here.type])) {
                 skewered.add(first.sq); skewerers.add(sq);
                 if (first.piece.type === 'k') { kingSkewered.add(first.sq); kingSkewerers.add(sq); }
+                skewerPairs.push({ front: first.sq, behind: key, by: sq });
               }
               if (first.piece.colour === side && here.colour === enemy &&
                   (here.type === 'k' || VALUE[here.type] >= 3 || coverAt(cover, key)[enemy].length === 0)) {
@@ -519,6 +524,7 @@
                 if (legal.some(m => m.from === first.sq && !lineSet.has(m.to))) {
                   discoverers.add(first.sq);
                   if (here.type === 'k') kingDiscoverers.add(first.sq);   // discovered check
+                  discoveryPairs.push({ mover: first.sq, target: key });
                 }
               }
               break;
@@ -529,7 +535,7 @@
         }
       }
     }
-    return { skewered, skewerers, discoverers, kingSkewered, kingSkewerers, kingDiscoverers };
+    return { skewered, skewerers, discoverers, kingSkewered, kingSkewerers, kingDiscoverers, skewerPairs, discoveryPairs };
   }
 
   // Trapped: a piece (not pawn/king) that is under threat and has no safe square to go to
@@ -638,7 +644,7 @@
       <div class="cc-line cc-stats" data-feature="stats"></div>
       <svg class="cc-spark" data-feature="sparkline" viewBox="0 0 230 36" preserveAspectRatio="none"></svg>
       <div class="cc-line cc-aids"></div>
-      <div class="cc-line cc-mate-note" style="color:#ef9a9a;font-weight:700"></div>
+      <div class="cc-line cc-focus-note" style="color:#ef9a9a;font-weight:700"></div>
       <div class="cc-line cc-countdown"></div>
     </div>
     <div class="cc-menu">
@@ -983,7 +989,11 @@
       setText(elStats, total ? `Session: ${session.solved}/${total} (${acc}) · avg ${avg}${delta}` : `Session: no puzzles yet${delta}`);
     }
 
-    setText($p('.cc-mate-note'), mateMode() ? 'Checkmate puzzle: showing king aids only' : '');
+    {
+      const mate = mateMode(), tt = mate ? null : targetPieceType();
+      setText($p('.cc-focus-note'), mate ? 'Checkmate puzzle: showing king aids only'
+        : tt ? `Win a ${PIECE_NAMES[tt]}: showing aids for their ${PIECE_NAMES[tt]}s only` : '');
+    }
 
     // Aids countdown, and the "Show aids now" button says why it can't do anything
     const anyAidOn = BOARD_TOGGLES.some(t => show[t.id] && (!t.feature || featureOn(t.feature)));
@@ -1290,11 +1300,23 @@
     layer.appendChild(svg);
   }
 
-  // "Checkmate puzzles: only king aids": the coach message mentions checkmate
+  // "Checkmate puzzles: only king aids": the coach message mentions checkmate (or "attack my king")
   function mateMode() {
     if (!featureOn('mateFocus')) return false;
     const bubble = coachBubble();
-    return !!bubble && /checkmate/i.test(bubble.textContent);
+    return !!bubble && /checkmate|attack my king/i.test(bubble.textContent);
+  }
+
+  // '"Win a …" puzzles': the coach message asks you to win a particular piece, e.g. "Find a way to win a bishop."
+  const PIECE_WORDS = { pawn: 'p', knight: 'n', bishop: 'b', rook: 'r', queen: 'q' };
+  const PIECE_NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen' };
+  function targetPieceType() {
+    if (!featureOn('pieceFocus')) return null;
+    const bubble = coachBubble();
+    if (!bubble) return null;
+    const m = /\b(?:win|winning|wins|capture|take|trap|grab)\s+(?:a|an|the|my|your|their|his|her|that|this|one)?\s*(pawn|knight|bishop|rook|queen)s?\b/i
+      .exec(bubble.textContent);
+    return m ? PIECE_WORDS[m[1].toLowerCase()] : null;
   }
 
   function updateAttacks(force = false) {
@@ -1315,7 +1337,8 @@
 
     // Skip the (fairly heavy) analysis if nothing relevant changed
     const mate = mateMode();
-    const inputKey = posKey(pos) + '|' + flipped + '|' + mate + '|' + JSON.stringify(show) + '|' + JSON.stringify(features) + '|' +
+    const targetType = mate ? null : targetPieceType();
+    const inputKey = posKey(pos) + '|' + flipped + '|' + mate + '|' + targetType + '|' + JSON.stringify(show) + '|' + JSON.stringify(features) + '|' +
                      (store.get('ccFocusColours') || '');
     if (!force && inputKey === lastInputKey && layer) return;
     lastInputKey = inputKey;
@@ -1323,48 +1346,61 @@
     const cover = coverage(pos);
     const marks = [];          // [square, classes, extra attributes]
     const arrows = [];         // { from, to, colour, dashed }
-    // In a checkmate puzzle (with that feature on) only aids about the opponent's king are drawn:
-    // your checks, attacks on their king, pins/skewers/discoveries against it, forks and captures that give check,
-    // their king's safety zone, and square control around it. Their moves and everything else are left out.
-    const both = id => show[id] === 2 && !mate;
+
+    // Puzzle-specific filters (optional features):
+    //   mate  - checkmate puzzle: only aids about the opponent's king
+    //   piece - "win a bishop" etc.: only aids about the opponent's pieces of that type ("targets")
+    // In both cases only your own chances are shown (their moves are left out, even on "All").
+    const focus = mate ? 'mate' : targetType ? 'piece' : null;
+    const both = id => show[id] === 2 && !focus;
     const sideOf = p => (p.colour === me ? 'cc-mine' : 'cc-theirs');
     const theirKing = kingSquare(pos, them);
+    const targets = new Set([...pos].filter(([, p]) => p.colour === them && p.type === targetType).map(([q]) => q));
+    const isTarget = q => targets.has(q);
     const givesCheck = m => { const k = kingSquare(m.next, them); return !!k && isAttacked(m.next, k, me); };
-    const nearTheirKing = sq => theirKing && Math.abs(sq[0] - theirKing[0]) <= 1 && Math.abs(sq[1] - theirKing[1]) <= 1;
+    const nearTheirKing = q => theirKing && Math.abs(q[0] - theirKing[0]) <= 1 && Math.abs(q[1] - theirKing[1]) <= 1;
+    // A move is relevant to the target piece if it captures it or attacks it from its new square
+    const hitsTarget = m => isTarget(m.to) || attacksFrom(m.next, +m.to[0], +m.to[1], m.piece).some(isTarget);
+    const relevantMove = m => (focus === 'mate' ? givesCheck(m) : focus === 'piece' ? hitsTarget(m) : true);
+    const relevantSquare = q => (focus === 'mate' ? q === theirKing : focus === 'piece' ? isTarget(q) : true);
 
     for (const [sq, piece] of pos) {
       const c = coverAt(cover, sq);
       const enemy = other(piece.colour);
-      if (show.attacked && c[enemy].length && (both('attacked') || piece.colour !== me) && (!mate || sq === theirKing))
+      if (show.attacked && c[enemy].length && (both('attacked') || piece.colour !== me) && relevantSquare(sq))
         marks.push([sq, `cc-attacked ${sideOf(piece)}`]);
-      if (show.undefended && !mate && piece.type !== 'k' && !c[piece.colour].length && (both('undefended') || piece.colour !== me))
+      if (show.undefended && focus !== 'mate' && piece.type !== 'k' && !c[piece.colour].length &&
+          (both('undefended') || piece.colour !== me) && relevantSquare(sq))
         marks.push([sq, `cc-undefended ${sideOf(piece)}`]);
     }
     if (show.pins) {
-      const { pinned, pinners } = findPins(pos, show.pins === 1 || mate ? me : null, mate);
-      for (const sq of pinned) marks.push([sq, 'cc-pinned']);
-      for (const sq of pinners) marks.push([sq, 'cc-pinner cc-dot']);
+      const { pairs } = findPins(pos, show.pins === 1 || focus ? me : null, focus === 'mate');
+      for (const pr of pairs) {
+        if (focus === 'piece' && !isTarget(pr.pinned) && !isTarget(pr.behind)) continue;
+        marks.push([pr.pinned, 'cc-pinned']);
+        marks.push([pr.pinner, 'cc-pinner cc-dot']);
+      }
     }
     const addMoves = (moves, colour, dashed) => { for (const m of moves) arrows.push({ from: m.from, to: m.to, colour, dashed }); };
     if (show.checks) {
-      addMoves(findChecks(pos, me), colourVar('check'), false);
+      addMoves(findChecks(pos, me).filter(m => focus !== 'piece' || hitsTarget(m)), colourVar('check'), false);
       if (both('checks')) addMoves(findChecks(pos, them), colourVar('check'), true);
     }
     if (featureOn('forks') && show.forks) {
-      addMoves(findForks(pos, me).filter(m => !mate || givesCheck(m)), colourVar('fork'), false);
+      addMoves(findForks(pos, me).filter(relevantMove), colourVar('fork'), false);
       if (both('forks')) addMoves(findForks(pos, them), colourVar('fork'), true);
     }
     if (featureOn('captures') && show.captures) {
-      addMoves(findCaptures(pos, me).filter(m => !mate || givesCheck(m)), colourVar('capture'), false);
+      addMoves(findCaptures(pos, me).filter(relevantMove), colourVar('capture'), false);
       if (both('captures')) addMoves(findCaptures(pos, them), colourVar('capture'), true);
     }
-    if (featureOn('hanging') && show.hanging && !mate) {
+    if (featureOn('hanging') && show.hanging && focus !== 'mate') {
       for (const sq of findHanging(pos, cover)) {
         const p = pos.get(sq);
-        if (both('hanging') || p.colour !== me) marks.push([sq, `cc-hanging cc-badge ${sideOf(p)}`, { 'data-badge': '!' }]);
+        if ((both('hanging') || p.colour !== me) && relevantSquare(sq)) marks.push([sq, `cc-hanging cc-badge ${sideOf(p)}`, { 'data-badge': '!' }]);
       }
     }
-    if (featureOn('kingZone') && show.kingZone) {
+    if (featureOn('kingZone') && show.kingZone && focus !== 'piece') {
       for (const colour of both('kingZone') ? [them, me] : [them]) {
         const z = kingZone(pos, colour);
         for (const sq of z.attacked) marks.push([sq, 'cc-kz-attacked']);
@@ -1374,18 +1410,31 @@
     if (featureOn('skewers') && show.skewers) {
       for (const side of both('skewers') ? [me, them] : [me]) {
         const r = findSkewersAndDiscoveries(pos, side);
-        for (const sq of mate ? r.kingSkewered : r.skewered) marks.push([sq, 'cc-skewered']);
-        for (const sq of mate ? r.kingSkewerers : r.skewerers) marks.push([sq, 'cc-skewerer cc-dot']);
-        for (const sq of mate ? r.kingDiscoverers : r.discoverers) marks.push([sq, 'cc-discoverer cc-badge', { 'data-badge': 'D' }]);
+        for (const pr of r.skewerPairs) {
+          if (focus === 'mate' && pr.front !== theirKing) continue;
+          if (focus === 'piece' && !isTarget(pr.front) && !isTarget(pr.behind)) continue;
+          marks.push([pr.front, 'cc-skewered']);
+          marks.push([pr.by, 'cc-skewerer cc-dot']);
+        }
+        for (const pr of r.discoveryPairs) {
+          if (focus === 'mate' && pr.target !== theirKing) continue;
+          if (focus === 'piece' && !isTarget(pr.target)) continue;
+          marks.push([pr.mover, 'cc-discoverer cc-badge', { 'data-badge': 'D' }]);
+        }
       }
     }
-    if (featureOn('trapped') && show.trapped && !mate) {
-      for (const side of both('trapped') ? [them, me] : [them]) for (const sq of findTrapped(pos, side)) marks.push([sq, 'cc-trapped']);
+    if (featureOn('trapped') && show.trapped && focus !== 'mate') {
+      for (const side of both('trapped') ? [them, me] : [them])
+        for (const sq of findTrapped(pos, side)) if (relevantSquare(sq)) marks.push([sq, 'cc-trapped']);
     }
     if (featureOn('heatmap') && show.heatmap) {
+      // In a "win a …" puzzle: the target pieces' squares and the squares they could run to
+      const targetArea = new Set(targets);
+      for (const q of targets) for (const m of movesFor(pos, q, pos.get(q))) targetArea.add(m.to);
       for (let f = 1; f <= 8; f++) for (let r = 1; r <= 8; r++) {
         const sq = `${f}${r}`;
-        if (mate && !nearTheirKing(sq)) continue;
+        if (focus === 'mate' && !nearTheirKing(sq)) continue;
+        if (focus === 'piece' && !targetArea.has(sq)) continue;
         const c = coverAt(cover, sq);
         const net = c[me].length - c[them].length;
         if (!net) continue;
@@ -1394,6 +1443,7 @@
       }
     }
 
+    { const seen = new Set(); for (let i = marks.length - 1; i >= 0; i--) { const k = marks[i][0] + marks[i][1]; if (seen.has(k)) marks.splice(i, 1); else seen.add(k); } }
     const key = JSON.stringify([marks, arrows, flipped]);
     if (key === overlayKey && layer) return;
     overlayKey = key;
