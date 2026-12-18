@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      1.8
+// @version      1.9
 // @description  Adds a button (bottom left) on chess.com puzzle pages that goes fullscreen and hides everything except the board, with a small info panel (coach message + rating). Automatically goes to the next puzzle a set number of seconds after it's solved. Hover the panel for a manual Next button and the delay setting.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -89,11 +89,11 @@
       background: #222; color: #fff; font: 14px sans-serif; text-align: right;
     }
     #cc-focus-panel .cc-hint-text { font-size: 12px; color: #888; }
-    /* Attacked-pieces toggle: just outside the board's left edge, vertically centred */
+    /* Board-analysis toggles: just outside the board's left edge, vertically centred */
     #cc-attack-ctrl { display: none; }
     html.cc-focus #cc-attack-ctrl {
       display: flex; flex-direction: column; gap: 8px; position: absolute; z-index: 10;
-      right: calc(100% + 12px); top: 50%; transform: translateY(-50%); width: 150px;
+      right: calc(100% + 12px); top: 50%; transform: translateY(-50%); width: 160px;
       font: 12px/1.3 sans-serif; color: #aaa;
     }
     #cc-attack-ctrl .cc-toggle {
@@ -102,16 +102,27 @@
     }
     #cc-attack-ctrl .cc-toggle:hover { border-color: #888; }
     #cc-attack-ctrl .cc-toggle[aria-pressed="true"] { border-color: #81b64c; color: #fff; background: rgba(129,182,76,.15); }
-    #cc-attack-ctrl .cc-legend { display: none; flex-direction: column; gap: 4px; }
+    #cc-attack-ctrl .cc-legend { display: none; flex-direction: column; gap: 4px; margin-bottom: 4px; }
     #cc-attack-ctrl .cc-toggle[aria-pressed="true"] + .cc-legend { display: flex; }
-    #cc-attack-ctrl .cc-legend span { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+    #cc-attack-ctrl .cc-legend span {
+      display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; box-sizing: border-box;
+    }
 
-    /* Attacked-piece rings drawn on the board. The square-XY classes are chess.com's own,
+    /* Markers drawn on the board. The square-XY classes are chess.com's own,
        so they land on the right square whether the board is flipped or not. */
     .cc-attack-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
-    .cc-attack { position: absolute; top: 0; left: 0; width: 12.5%; height: 12.5%; box-sizing: border-box; pointer-events: none; }
-    .cc-attack.cc-mine   { box-shadow: inset 0 0 0 4px rgba(255, 152, 0, .95); background: rgba(255, 152, 0, .18); }
-    .cc-attack.cc-theirs { box-shadow: inset 0 0 0 4px rgba(66, 165, 245, .9); background: rgba(66, 165, 245, .15); }
+    .cc-mark { position: absolute; top: 0; left: 0; width: 12.5%; height: 12.5%; box-sizing: border-box; pointer-events: none; }
+    /* Attacked: solid ring */
+    .cc-attacked.cc-mine   { box-shadow: inset 0 0 0 4px rgba(255, 152, 0, .95); background: rgba(255, 152, 0, .18); }
+    .cc-attacked.cc-theirs { box-shadow: inset 0 0 0 4px rgba(66, 165, 245, .9);  background: rgba(66, 165, 245, .15); }
+    /* Undefended: dashed inner outline */
+    .cc-undefended.cc-mine   { outline: 4px dashed rgba(255, 152, 0, .95); outline-offset: -10px; }
+    .cc-undefended.cc-theirs { outline: 4px dashed rgba(66, 165, 245, .95); outline-offset: -10px; }
+    /* Pins: purple stripes on the pinned piece, purple dot on the piece doing the pinning */
+    .cc-pinned { background: repeating-linear-gradient(45deg, rgba(171, 71, 188, .45) 0 6px, transparent 6px 12px);
+                 box-shadow: inset 0 0 0 2px rgba(171, 71, 188, .95); }
+    .cc-pinner::after { content: ""; position: absolute; top: 6%; right: 6%; width: 22%; height: 22%;
+                        border-radius: 50%; background: #ab47bc; box-shadow: 0 0 0 2px #fff; }
   `;
   document.head.appendChild(style);
 
@@ -305,39 +316,52 @@
     wasSolved = solved;
   }
 
-  // ---- Attacked pieces overlay ----
-  const ATTACK_KEY = 'ccFocusShowAttacks';
+  // ---- Board analysis overlays: attacked pieces, undefended pieces, pins ----
+  const ORANGE = 'rgba(255,152,0,.95)', BLUE = 'rgba(66,165,245,.9)', PURPLE = '#ab47bc';
+  const TOGGLES = [
+    { id: 'attacked', label: 'Attacked pieces', store: 'ccFocusShowAttacks', legend: `
+        <div><span style="background:${ORANGE}"></span>Your piece is attacked</div>
+        <div><span style="background:${BLUE}"></span>You attack their piece</div>` },
+    { id: 'undefended', label: 'Undefended pieces', store: 'ccFocusShowUndefended', legend: `
+        <div><span style="border:2px dashed ${ORANGE}"></span>Your piece, undefended</div>
+        <div><span style="border:2px dashed ${BLUE}"></span>Their piece, undefended</div>` },
+    { id: 'pins', label: 'Pins', store: 'ccFocusShowPins', legend: `
+        <div><span style="background:repeating-linear-gradient(45deg,${PURPLE} 0 3px,transparent 3px 6px);border:1px solid ${PURPLE}"></span>Pinned piece</div>
+        <div><span style="background:${PURPLE};border-radius:50%"></span>Piece doing the pinning</div>` },
+  ];
+  const show = {};
+
   const attackCtrl = document.createElement('div');
   attackCtrl.id = 'cc-attack-ctrl';
-  attackCtrl.innerHTML = `
-    <button class="cc-toggle" type="button" aria-pressed="false">Attacked pieces: Off</button>
-    <div class="cc-legend">
-      <div><span style="background:rgba(255,152,0,.95)"></span>Your piece is attacked</div>
-      <div><span style="background:rgba(66,165,245,.9)"></span>You attack their piece</div>
-    </div>`;
-  const elAttackToggle = attackCtrl.querySelector('.cc-toggle');
+  for (const t of TOGGLES) {
+    try { show[t.id] = localStorage.getItem(t.store) === '1'; } catch (e) { show[t.id] = false; }
+    const b = document.createElement('button');
+    b.className = 'cc-toggle';
+    b.type = 'button';
+    const legend = document.createElement('div');
+    legend.className = 'cc-legend';
+    legend.innerHTML = t.legend;
+    const sync = () => {
+      b.setAttribute('aria-pressed', String(show[t.id]));
+      b.textContent = `${t.label}: ${show[t.id] ? 'On' : 'Off'}`;
+    };
+    sync();
+    b.addEventListener('click', () => {
+      show[t.id] = !show[t.id];
+      try { localStorage.setItem(t.store, show[t.id] ? '1' : '0'); } catch (e) { /* ignore */ }
+      sync();
+      overlayKey = null;
+      updateAttacks();
+    });
+    attackCtrl.append(b, legend);
+  }
 
-  // Keep the control attached to the board area (chess.com can re-render it)
+  // Keep the controls attached to the board area (chess.com can re-render it)
   function placeAttackCtrl() {
     const main = document.querySelector('#board-layout-main');
     if (main && attackCtrl.parentElement !== main) main.appendChild(attackCtrl);
   }
-  let showAttacks = false;
-  try { showAttacks = localStorage.getItem(ATTACK_KEY) === '1'; } catch (e) { /* ignore */ }
-  let attackKey = null;   // last drawn state, so we only redraw when something changed
-
-  function syncAttackToggle() {
-    elAttackToggle.setAttribute('aria-pressed', String(showAttacks));
-    elAttackToggle.textContent = 'Attacked pieces: ' + (showAttacks ? 'On' : 'Off');
-  }
-  syncAttackToggle();
-  elAttackToggle.addEventListener('click', () => {
-    showAttacks = !showAttacks;
-    try { localStorage.setItem(ATTACK_KEY, showAttacks ? '1' : '0'); } catch (e) { /* ignore */ }
-    syncAttackToggle();
-    attackKey = null;
-    updateAttacks();
-  });
+  let overlayKey = null;   // last drawn state, so we only redraw when something changed
 
   // Read the position from chess.com's piece elements: class "piece wp square-72" = white pawn on file 7, rank 2
   function readBoard(board) {
@@ -355,42 +379,74 @@
     return pos;
   }
 
-  // Squares attacked by the piece on (f, r)
+  const ORTHO = [[1,0],[-1,0],[0,1],[0,-1]];
+  const DIAG = [[1,1],[1,-1],[-1,1],[-1,-1]];
+  const onBoard = (x, y) => x >= 1 && x <= 8 && y >= 1 && y <= 8;
+  const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
+
+  function slideDirs(type) {
+    return type === 'b' ? DIAG : type === 'r' ? ORTHO : type === 'q' ? [...ORTHO, ...DIAG] : [];
+  }
+
+  // Squares the piece on (f, r) attacks or defends (includes squares holding its own pieces)
   function attacksFrom(pos, f, r, piece) {
     const out = [];
-    const on = (x, y) => x >= 1 && x <= 8 && y >= 1 && y <= 8;
-    const add = (x, y) => { if (on(x, y)) out.push(`${x}${y}`); };
-    const slide = dirs => {
-      for (const [dx, dy] of dirs) {
-        let x = f + dx, y = r + dy;
-        while (on(x, y)) {
-          out.push(`${x}${y}`);
-          if (pos.has(`${x}${y}`)) break;   // blocked
-          x += dx; y += dy;
-        }
-      }
-    };
-    const ORTHO = [[1,0],[-1,0],[0,1],[0,-1]];
-    const DIAG = [[1,1],[1,-1],[-1,1],[-1,-1]];
+    const add = (x, y) => { if (onBoard(x, y)) out.push(`${x}${y}`); };
     switch (piece.type) {
       case 'p': { const dy = piece.colour === 'w' ? 1 : -1; add(f - 1, r + dy); add(f + 1, r + dy); break; }
       case 'n': for (const [dx, dy] of [[1,2],[2,1],[2,-1],[1,-2],[-1,-2],[-2,-1],[-2,1],[-1,2]]) add(f + dx, r + dy); break;
       case 'k': for (const [dx, dy] of [...ORTHO, ...DIAG]) add(f + dx, r + dy); break;
-      case 'b': slide(DIAG); break;
-      case 'r': slide(ORTHO); break;
-      case 'q': slide([...ORTHO, ...DIAG]); break;
+      default:
+        for (const [dx, dy] of slideDirs(piece.type)) {
+          let x = f + dx, y = r + dy;
+          while (onBoard(x, y)) {
+            out.push(`${x}${y}`);
+            if (pos.has(`${x}${y}`)) break;   // blocked
+            x += dx; y += dy;
+          }
+        }
     }
     return out;
+  }
+
+  // Pins: a bishop/rook/queen looks through an enemy piece at a more valuable enemy piece (or the king) behind it
+  function findPins(pos) {
+    const pinned = new Set(), pinners = new Set();
+    for (const [sq, attacker] of pos) {
+      const f = +sq[0], r = +sq[1];
+      for (const [dx, dy] of slideDirs(attacker.type)) {
+        let x = f + dx, y = r + dy, first = null;
+        while (onBoard(x, y)) {
+          const here = pos.get(`${x}${y}`);
+          if (here) {
+            if (!first) {
+              if (here.colour === attacker.colour) break;   // own piece in the way
+              first = { sq: `${x}${y}`, piece: here };
+            } else {
+              if (here.colour === first.piece.colour &&
+                  (here.type === 'k' || VALUE[here.type] > VALUE[first.piece.type])) {
+                pinned.add(first.sq);
+                pinners.add(sq);
+              }
+              break;
+            }
+          }
+          x += dx; y += dy;
+        }
+      }
+    }
+    return { pinned, pinners };
   }
 
   function updateAttacks() {
     const board = document.querySelector('#board-primary');
     if (!board) return;
     let layer = board.querySelector(':scope > .cc-attack-layer');
+    const anyOn = TOGGLES.some(t => show[t.id]);
 
-    if (!showAttacks || !isOn()) {
+    if (!anyOn || !isOn()) {
       if (layer) layer.remove();
-      attackKey = null;
+      overlayKey = null;
       return;
     }
 
@@ -398,18 +454,33 @@
     // The side at the bottom of the board is the one solving the puzzle
     const me = board.classList.contains('flipped') ? 'b' : 'w';
 
-    const attacked = new Set();
+    // How many white / black pieces cover each square
+    const cover = new Map();
     for (const [sq, piece] of pos) {
-      const f = +sq[0], r = +sq[1];
-      for (const t of attacksFrom(pos, f, r, piece)) {
-        const target = pos.get(t);
-        if (target && target.colour !== piece.colour) attacked.add(t);
+      for (const t of attacksFrom(pos, +sq[0], +sq[1], piece)) {
+        const c = cover.get(t) || { w: 0, b: 0 };
+        c[piece.colour]++;
+        cover.set(t, c);
       }
     }
 
-    const key = me + '|' + [...attacked].sort().join(',');
-    if (key === attackKey && layer) return;
-    attackKey = key;
+    const marks = [];   // [square, class]
+    for (const [sq, piece] of pos) {
+      const c = cover.get(sq) || { w: 0, b: 0 };
+      const enemy = piece.colour === 'w' ? 'b' : 'w';
+      const side = piece.colour === me ? 'cc-mine' : 'cc-theirs';
+      if (show.attacked && c[enemy] > 0) marks.push([sq, `cc-attacked ${side}`]);
+      if (show.undefended && piece.type !== 'k' && c[piece.colour] === 0) marks.push([sq, `cc-undefended ${side}`]);
+    }
+    if (show.pins) {
+      const { pinned, pinners } = findPins(pos);
+      for (const sq of pinned) marks.push([sq, 'cc-pinned']);
+      for (const sq of pinners) marks.push([sq, 'cc-pinner']);
+    }
+
+    const key = me + '|' + marks.map(m => m.join(':')).sort().join(',');
+    if (key === overlayKey && layer) return;
+    overlayKey = key;
 
     if (!layer) {
       layer = document.createElement('div');
@@ -417,9 +488,9 @@
       board.appendChild(layer);
     }
     layer.textContent = '';
-    for (const sq of attacked) {
+    for (const [sq, cls] of marks) {
       const d = document.createElement('div');
-      d.className = `cc-attack square-${sq} ${pos.get(sq).colour === me ? 'cc-mine' : 'cc-theirs'}`;
+      d.className = `cc-mark square-${sq} ${cls}`;
       layer.appendChild(d);
     }
   }

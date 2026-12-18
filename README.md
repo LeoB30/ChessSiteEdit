@@ -9,4 +9,7 @@ Features (puzzle pages):
 - Info panel (top left): side to move, coach message, rating, auto-next countdown.
 - Hover the panel: manual *Next puzzle* button and the auto-next delay in seconds (empty = off).
 - Automatically presses **Solve Puzzles** on the chess.com/puzzles page.
-- *Attacked pieces* toggle (left of the board): orange = your piece is attacked, blue = you attack their piece.
+- Toggles left of the board:
+  - *Attacked pieces*: solid ring (orange = yours, blue = theirs)
+  - *Undefended pieces*: dashed ring (orange = yours, blue = theirs)
+  - *Pins*: purple stripes on the pinned piece, purple dot on the piece pinning it
