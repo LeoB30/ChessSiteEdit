@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Puzzle Focus Mode
 // @namespace    leo.chess.focus
-// @version      1.7
+// @version      1.8
 // @description  Adds a button (bottom left) on chess.com puzzle pages that goes fullscreen and hides everything except the board, with a small info panel (coach message + rating). Automatically goes to the next puzzle a set number of seconds after it's solved. Hover the panel for a manual Next button and the delay setting.
 // @match        https://www.chess.com/*
 // @grant        none
@@ -427,8 +427,25 @@
   new MutationObserver(() => { checkSolved(); updatePanel(); updateAttacks(); })
     .observe(document.body, { childList: true, subtree: true, characterData: true });
 
+  // ---- Auto-press "Solve Puzzles" on the /puzzles landing page ----
+  // Pressed once each time you arrive on the page.
+  let solvePressedForVisit = false;
+  function autoSolvePuzzles() {
+    const onLanding = /^\/puzzles\/?$/.test(location.pathname);
+    if (!onLanding) { solvePressedForVisit = false; return; }
+    if (solvePressedForVisit) return;
+    const solve = [...document.querySelectorAll('button, a')].find(b =>
+      /^solve puzzles$/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()) && !b.disabled);
+    if (solve) {
+      solvePressedForVisit = true;
+      solve.click();
+    }
+  }
+  new MutationObserver(autoSolvePuzzles).observe(document.body, { childList: true, subtree: true });
+
   // chess.com changes pages without full reloads, so keep checking whether we're on a puzzles page
   function update() {
+    autoSolvePuzzles();
     const onPuzzles = location.pathname.startsWith('/puzzles');
     if (onPuzzles && !btn.isConnected) {
       document.body.append(btn, panel);
